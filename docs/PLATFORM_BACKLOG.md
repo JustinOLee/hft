@@ -88,7 +88,11 @@ modules with fixtures; L = integration milestone to break down after design.
 All items below are open. Dependencies indicate prerequisites for completion;
 independent investigation and fixture preparation can start sooner.
 
-## Next investigation: E-01 — Kalshi JSON/SBE equivalence and cost
+## Next investigation: E-01 — Kalshi settlement-index feed, then JSON/SBE cost
+
+Revised 2026-12-04: first verify whether Kalshi's external-feeds endpoint
+streams the CF Benchmarks index that settles KXBTC15M (E-01a). The decode-cost
+question below is now conditional on that result. See the ticket.
 
 Status: ready for protocol/fixture scoping. Owner: platform engineering manager.
 Detailed ticket: [E-01](tickets/E-01-kalshi-binary-feed.md).
@@ -113,6 +117,10 @@ payload length; lossless logging is a later integration prerequisite.
 ## P0 — establish trustworthy inputs and results
 
 ### P-01 — Per-source freshness and book validity (M)
+
+Progress 2026-12-04: per-exchange spot freshness fixed with a regression test
+(branch `claude/review-fixes`). Book validity across disconnects and
+pongs-versus-prices remain open.
 
 Evidence: both spot handlers call `on_spot_change`, which refreshes a shared
 timestamp even when the selected price came from the other feed. Lab disconnect
@@ -359,8 +367,8 @@ P-08. This backlog does not itself initiate a funded trial.
 
 ## Execution order and release checkpoints
 
-1. **Immediate experiment:** E-01. Deliver protocol/fixture review, correctness,
-   then measurements. Choose any integration follow-up from the evidence.
+1. **Immediate experiment:** E-01a: verify the settlement-index feed with docs
+   and a read-only capture. Run the decode-cost stages only if E-01a calls for them.
 2. **First reliability slice:** P-01 plus targeted regression fixtures, then P-02. Add the
    minimal offline demo scaffolding from P-07 alongside these. This addresses
    a known correctness path and gives a visible, teachable result quickly.

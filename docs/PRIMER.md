@@ -754,6 +754,20 @@ Real trading systems guard against this in two places, and now so do we:
    don't trade, and cancel resting orders. A bot trading on a frozen price
    is a classic way to lose money fast.
 
+### A bug in that guard, caught by another agent's review
+
+Another agent (Codex) reviewed the code and found a hole in the guard.
+There was one shared "last updated" time for the BTC price, and *both*
+exchanges reset it. So with the price taken from Coinbase, a healthy
+Kraken feed kept saying "fresh!" even while Coinbase was dead. That's the
+exact outage above, and the guard would have missed it.
+
+The fix: each exchange keeps its own clock, and the price is only as fresh
+as the oldest exchange it's built from. A new test kills each feed in turn
+and checks that trading stops. It fails on the old code and passes now.
+Lesson: **a safety check needs its own test**, run against the failure it's
+meant to catch.
+
 ---
 
 ## Where we are

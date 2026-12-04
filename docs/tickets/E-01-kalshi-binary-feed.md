@@ -1,13 +1,40 @@
-# E-01: Offline Kalshi JSON/SBE experiment
+# E-01: Kalshi binary feed: settlement-index data first, decode cost second
 
-Created: 2026-12-04. Status: ready for scoping; no workers assigned yet.
+Created: 2026-12-04. Revised: 2026-12-04 after code review (see "Reframing").
+Status: ready for scoping; no workers assigned yet.
 Owner/integrator: platform engineering manager in the coordinating chat.
 Priority: next platform investigation. Size: M, staged below.
 
+## Reframing (2026-12-04 review)
+
+The original question (is SBE cheaper to decode than JSON?) is unlikely to
+matter at our scale: JSON parsing costs microseconds, our thread hand-off is
+file-backed on macOS, and network delays are milliseconds. The ticket itself
+excluded any network or economic conclusion.
+
+A search summary of Kalshi's binary-data page (2026-12-04) reports something
+more consequential: an **external-feeds** endpoint
+(`/trade-api/v2/external-feeds`) with channels `cfbenchmarks_value`,
+`cfbenchmarks_value_5hz` and `pyth_value`. CF Benchmarks publishes BRTI, the
+index that settles KXBTC15M. Our research uses Coinbase as a proxy for it,
+matching Kalshi's official result 97.0% of the time (RESEARCH.md, K1). A live
+feed of the settlement index itself would change what our models can know.
+A plausible reading of the tweet's "free $1000" is this data access, not
+faster parsing; that is our inference, not the author's statement.
+
+**Unverified:** the docs page could not be fetched directly (connection reset
+from this machine on 2026-12-04), so every external-feed fact above comes from
+a search engine's summary. Verifying it is stage E-01a.
+
 ## Question and source
 
-Does decoding the supported binary order-book messages reduce local processing
-cost while preserving book correctness and deterministic replay?
+Primary: does Kalshi provide a live CF Benchmarks (BRTI) value feed we can
+read, in which encodings, at what rate and delay, and how closely does it
+track KXBTC15M's published `floor_strike` / `expiration_value`?
+
+Secondary (the original question): does decoding the supported binary
+order-book messages reduce local processing cost while preserving book
+correctness and deterministic replay?
 
 Discovery supplied a user-attributed tweet praising Kalshi's binary WebSocket
 format and claiming an unexplained $1,000 benefit. Author, original URL, date,
@@ -42,7 +69,26 @@ claims, queue rewrites, UI, live collection, and production feed migration.
 
 ## Stages and acceptance criteria
 
-### E-01a — Protocol and fixture contract
+### E-01a — Verify the settlement-index feed (new; do first)
+
+- Read the primary docs (binary-data page, external-feeds channel docs,
+  changelog). Record: endpoint, channels, which index each carries, fields,
+  update rate, any stated delay, auth/access rules, JSON vs SBE availability.
+- Read-only connection with the existing API key: capture a short session of
+  the feed. No orders. Store raw frames losslessly (today `reactor.rs` logs
+  only binary frame lengths, so this needs a lossless binary log first, or
+  a JSON variant of the feed if one exists).
+- Compare the captured values with KXBTC15M `floor_strike` (60 s average
+  before open) for the markets that open during the capture.
+- Exit: a short note answering the primary question, with the evidence.
+  "Not available to us" or "JSON-only and trivial" are valid outcomes and
+  may make the remaining stages unnecessary.
+
+Original stages follow, renamed E-01b–E-01d; they now run only if E-01a
+shows the binary path is needed (e.g. the index is SBE-only) or the user
+still wants the decode-cost experiment for its own sake.
+
+### E-01b — Protocol and fixture contract
 
 - Fetch and pin official schema and relevant JSON definitions, retrieval date,
   version and content hashes. Inspect redistribution terms before vendoring.
@@ -59,7 +105,7 @@ claims, queue rewrites, UI, live collection, and production feed migration.
 Exit: reviewed protocol notes and fixture expectations. Unknown protocol behavior
 is explicitly unresolved, not guessed. This gate precedes decoder implementation.
 
-### E-01b — Decoding and state equivalence
+### E-01c — Decoding and state equivalence
 
 - Implement the narrow adapter with checked bounds and explicit errors.
 - Preserve original fixture bytes and provenance; synthetic encodings are not
@@ -71,7 +117,7 @@ is explicitly unresolved, not guessed. This gate precedes decoder implementation
 Exit: fixture parity, malformed-input/recovery checks, and baseline tests pass.
 Document any intentional JSON behavior corrections. No live feed is enabled.
 
-### E-01c — Performance and recommendation
+### E-01d — Performance and recommendation
 
 - Benchmark decode-only and decode-plus-book-update separately on equivalent
   logical events and outputs; keep file I/O and printing outside those timings.
@@ -96,7 +142,7 @@ network latency or profitability. Production adoption is a separate ticket.
    files, and records source snapshots. Workers get explicit commit/path ownership.
 2. Start with a protocol/fixture investigator and an independent baseline reviewer.
    The reviewer checks current JSON behavior and benchmark pitfalls; no competing
-   edits to `sm.rs`. Coordinator resolves the event/fixture contract at E-01a.
+   edits to `sm.rs`. Coordinator resolves the event/fixture contract at E-01b.
 3. Assign decoder/equivalence implementation to one worker worktree. A second
    worker may build the harness after the interface is fixed, with disjoint file
    ownership. Any shared interface changes go through the coordinator.
@@ -125,5 +171,7 @@ evidence to replace the production path.
   lead be folded into the backlog. E-01 scheduled ahead of general reliability
   implementation because its offline correctness/cost question is independent
   of paper-trading infrastructure. Broader backlog retained, not canceled.
-- Next: start E-01a, record base commit and assigned workers, and publish the
-  reviewed protocol/fixture contract before implementation.
+- 2026-12-04 review: reframed. New E-01a verifies the CF Benchmarks /
+  settlement-index feed first; the decode-cost work became E-01b–E-01d and is
+  conditional on E-01a's result.
+- Next: start E-01a (docs + read-only capture), record base commit.
