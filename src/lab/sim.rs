@@ -123,11 +123,15 @@ pub struct Sim {
     strat: Box<dyn Strategy>,
     now: u64,
     spot: Option<f64>,
-    /// When `spot` last changed (event time).
+    /// How fresh `spot` is: the event time of the OLDEST input it is built
+    /// from. Freshness is tracked per exchange, so a live Kraken feed can't
+    /// make a dead Coinbase price look fresh (that bug hid an outage once).
     spot_ts: u64,
-    /// Latest mid on each exchange, and which of them make up `spot`.
+    /// Latest mid on each exchange, when it arrived, and which make up `spot`.
     coinbase_mid: Option<f64>,
+    coinbase_ts: u64,
     kraken_mid: Option<f64>,
+    kraken_ts: u64,
     spot_source: SpotSource,
     /// The latest mid in each of the last few hundred seconds: (second, mid).
     seconds: VecDeque<(u64, f64)>,
@@ -171,7 +175,9 @@ impl Sim {
             spot: None,
             spot_ts: 0,
             coinbase_mid: None,
+            coinbase_ts: 0,
             kraken_mid: None,
+            kraken_ts: 0,
             spot_source,
             seconds: VecDeque::new(),
             avg_rule,
@@ -233,7 +239,10 @@ impl Sim {
         let num = |k: &str| v[k].as_str().and_then(|s| s.parse::<f64>().ok());
         let (Some(bid), Some(ask)) = (num("best_bid"), num("best_ask")) else { return };
         self.coinbase_mid = Some((bid + ask) / 2.0);
-        self.on_spot_change();
+        self.coinbase_ts = self.now;
+        if self.spot_source != SpotSource::Kraken {
+            self.on_spot_change();
+        }
     }
 
     /// Kraken v2 ticker: {"channel":"ticker","data":[{"bid":..,"ask":..}]}
@@ -245,18 +254,22 @@ impl Sim {
         let d = &v["data"][0];
         let (Some(bid), Some(ask)) = (d["bid"].as_f64(), d["ask"].as_f64()) else { return };
         self.kraken_mid = Some((bid + ask) / 2.0);
-        self.on_spot_change();
+        self.kraken_ts = self.now;
+        if self.spot_source != SpotSource::Coinbase {
+            self.on_spot_change();
+        }
     }
 
     fn on_spot_change(&mut self) {
-        let mid = match (self.spot_source, self.coinbase_mid, self.kraken_mid) {
-            (SpotSource::Coinbase, Some(c), _) => c,
-            (SpotSource::Kraken, _, Some(k)) => k,
-            (SpotSource::Mean, Some(c), Some(k)) => (c + k) / 2.0,
+        let (mid, ts) = match (self.spot_source, self.coinbase_mid, self.kraken_mid) {
+            (SpotSource::Coinbase, Some(c), _) => (c, self.coinbase_ts),
+            (SpotSource::Kraken, _, Some(k)) => (k, self.kraken_ts),
+            // A mean is only as fresh as its stalest half.
+            (SpotSource::Mean, Some(c), Some(k)) => ((c + k) / 2.0, self.coinbase_ts.min(self.kraken_ts)),
             _ => return, // the chosen source(s) haven't spoken yet
         };
         self.spot = Some(mid);
-        self.spot_ts = self.now;
+        self.spot_ts = ts;
         let sec = self.now / NS;
         self.vol.sample(sec, mid);
         match self.seconds.back_mut() {
@@ -580,7 +593,7 @@ impl Sim {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum SpotSource {
     Coinbase,
     Kraken,
@@ -753,6 +766,60 @@ mod tests {
     #[test]
     fn same_input_same_report() {
         assert_eq!(run(Config::default()).row(), run(Config::default()).row());
+    }
+
+    fn kraken(sec: f64, mid: f64) -> Event {
+        let t = json!({ "channel": "ticker", "data": [{ "bid": mid - 0.005, "ask": mid + 0.005 }] });
+        ev(sec, KRAKEN_CONN, Kind::WsIn(t.to_string()))
+    }
+
+    /// Both exchanges quote 70,000 for the reference minute, then BTC jumps
+    /// to 70,100. Up is offered at 40c from t=1050, which the model sees as
+    /// cheap. `coinbase_alive` / `kraken_alive`: does that feed keep ticking
+    /// after the window opens, or go silent at 1000.5?
+    fn two_feed_run(source: &str, coinbase_alive: bool, kraken_alive: bool) -> Report {
+        let mut evs = vec![
+            ev(999.0, 21, Kind::Other("market".into(), json!({ "start": 1000, "end": 1300, "up_token": "U", "down_token": "D" }))),
+            ev(1050.0, POLY_WS_CONN, Kind::WsIn(json!([
+                { "event_type": "book", "asset_id": "U", "bids": [{"price": "0.38", "size": "100"}], "asks": [{"price": "0.40", "size": "100"}] },
+                { "event_type": "book", "asset_id": "D", "bids": [{"price": "0.58", "size": "100"}], "asks": [{"price": "0.62", "size": "100"}] },
+            ]).to_string())),
+        ];
+        for s in 940..1000 {
+            evs.push(ticker(s as f64 + 0.1, 70_000.0));
+            evs.push(kraken(s as f64 + 0.2, 70_000.0));
+        }
+        evs.push(ticker(1000.5, 70_100.0));
+        evs.push(kraken(1000.5, 70_100.0));
+        for s in 1001..1100 {
+            if coinbase_alive {
+                evs.push(ticker(s as f64 + 0.1, 70_100.0));
+            }
+            if kraken_alive {
+                evs.push(kraken(s as f64 + 0.2, 70_100.0));
+            }
+        }
+        evs.sort_by_key(|e| e.ts);
+        let mut sim = Sim::new(Config { spot_source: source.into(), ..Config::default() }).unwrap();
+        for e in &evs {
+            sim.update(e);
+        }
+        sim.finish()
+    }
+
+    #[test]
+    fn a_live_feed_cannot_hide_a_dead_one() {
+        // Control: with fresh prices the cheap Up gets bought.
+        assert!(two_feed_run("coinbase", true, true).fills > 0);
+        assert!(two_feed_run("mean", true, true).fills > 0);
+        // Coinbase dies at 1000.5; Kraken keeps ticking. By 1050 the Coinbase
+        // price is ~50 s old, so a Coinbase-priced strategy must sit out.
+        assert_eq!(two_feed_run("coinbase", false, true).fills, 0);
+        // A mean needs both halves fresh: either feed dying stops trading.
+        assert_eq!(two_feed_run("mean", false, true).fills, 0);
+        assert_eq!(two_feed_run("mean", true, false).fills, 0);
+        // A Kraken-priced strategy doesn't care that Coinbase died.
+        assert!(two_feed_run("kraken", false, true).fills > 0);
     }
 
     #[test]
