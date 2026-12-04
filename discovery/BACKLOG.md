@@ -6,7 +6,7 @@ to implement every item or a commitment to a particular architecture.
 
 Status update 2026-12-04: active discovery development moved to
 `codex/discovery-manager`; see [OPERATIONS.md](OPERATIONS.md). The Kalshi binary
-feed brief was accepted by platform as E-01 (planning commit `b89ea1e`). D03's
+feed brief was accepted by platform as E-01 (planning commit `1697177`). D03's
 initial handoff has succeeded; experiment results and follow-up remain pending.
 D01 has one real-source example, not a completed varied-source evaluation.
 The capability table below records the original assessment before that handoff.

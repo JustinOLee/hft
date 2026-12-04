@@ -8,7 +8,7 @@ integrate changes, and commit/push as needed. Platform remains independently own
 
 Discovery integration branch: `codex/discovery-manager`.
 Checkout: the `discovery-manager` worktree (local paths are not recorded here).
-Starting revision: `b89ea1e` (platform planning only).
+Starting revision: `1697177` (platform planning only).
 
 The existing uncommitted discovery foundation was copied here, excluding ignored
 local captures. The original copy in `hft-discovery` was left intact to preserve

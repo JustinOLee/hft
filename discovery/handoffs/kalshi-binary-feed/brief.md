@@ -127,7 +127,7 @@ wall-clock arrival differences alone do not isolate serialization cost.
 ## 8. Open questions and decisions
 
 2026-12-04 platform acceptance (reported by the user): accepted as E-01, the next
-platform investigation. Planning committed as `b89ea1e`. Stages are schema and
+platform investigation. Planning committed as `1697177`. Stages are schema and
 fixture scoping, narrow decoding/correctness validation, then equivalent-work
 benchmarking and an integrate/defer/reject recommendation. Implementation had
 not started at that update. Platform owns assignments, architecture, review,
