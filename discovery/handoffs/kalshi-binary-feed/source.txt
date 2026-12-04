@@ -1,0 +1,2 @@
+Kalshi's new binary websocket format is great. Basically handed everyone a free $1000 check.
+https://docs.kalshi.com/websockets/binary-data

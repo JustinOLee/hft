@@ -1,0 +1,8 @@
+SYNTHETIC EVALUATION FIXTURE — not a report from a real operator.
+
+Our two-feed price monitor kept saying healthy after feed A stopped sending
+prices. Feed B was still updating. We discovered that either feed updated a
+shared last_seen timestamp, so B hid A's outage. Reconnecting A fixed the symptom.
+Next time I'd track last_seen separately per feed and reject an average when a
+required input is too old. A socket being open isn't evidence of a fresh price.
+We haven't tested whether heartbeat messages can cause the same mistake.

@@ -1,0 +1,91 @@
+# Discovery engineering ownership
+
+Updated 2026-12-04. Justin has assigned this chat engineering management of
+discovery: coordinate agents, adjust its backlog, create worktrees, review and
+integrate changes, and commit/push as needed. Platform remains independently owned.
+
+## Checkout and integration boundary
+
+Discovery integration branch: `codex/discovery-manager`.
+Checkout: `/Users/justin/.codex/worktrees/discovery-manager/hft`.
+Starting revision: `b89ea1e` (platform planning only).
+
+The existing uncommitted discovery foundation was copied here, excluding ignored
+local captures. The original copy in `hft-discovery` was left intact to preserve
+the platform team's existing handoff links. It is a historical copy, not the
+discovery editing location. Do not remove or update the other team's files.
+
+Discovery owns `discovery/`. Platform owns its engine, platform tickets, and
+architecture. Cross-boundary changes require coordination; avoid shared runtime
+dependencies until a concrete handoff demonstrates the need.
+
+Each implementation ticket gets an explicit owner, bounded scope, acceptance
+criteria, and its own branch/worktree from a saved discovery revision. Begin with
+at most two independent implementations concurrently. Shared formats are settled
+before parallel edits. Review can run concurrently with unrelated implementation.
+
+The manager reviews actual diffs and validation results, obtains independent
+review for substantive changes, integrates sequentially, checks combined behavior,
+and records completion or remaining limitations. Agents do not merge their own
+work or redefine scope silently. Push when needed for sharing or review; creation
+of a branch does not require immediate publication.
+
+## Current board
+
+| Item | State | Next action |
+| --- | --- | --- |
+| Foundation and backlog | Verified, being preserved on discovery branch | Keep templates and fixtures available offline |
+| D01 real-source trial | Started: one real lead processed | Add varied unfamiliar sources; record qualitative reviews |
+| D03 platform handoff | Accepted by platform as E-01 | Await platform findings; no discovery blocker |
+| D02 repeatable generation | Not implemented | First build a provider-neutral context packet, then select automated generation based on trials |
+| D04 capture reliability | Proposed | Scope separately from synthesis; avoid changing source conventions concurrently |
+
+E-01 acceptance is a successful handoff, not a completed experiment or proof of
+brief quality across other source types. Platform owns schema scoping, decoding,
+correctness tests, benchmarks, and the integrate/defer/reject recommendation.
+
+## Next bounded ticket: D02a, assemble a manual research packet
+
+Purpose: remove repeated manual context gathering while preserving the ability
+to use a human or any assistant. This is preparation for synthesis, not a model
+integration and not a generated brief.
+
+Inputs: one captured source directory, preserved source/provenance, current brief
+template, evaluation instructions, and explicitly selected optional project context.
+Output: a separately stored packet with clear source boundaries, input inventory,
+and instructions to create a draft brief. Raw sources must not be rewritten.
+
+Acceptance criteria:
+
+- Works offline with the existing documented environment; no keys or services.
+- Includes exactly the selected source/context files and identifies missing inputs.
+- Clearly separates untrusted source content from synthesis instructions.
+- Preserves original captures and existing briefs; repeated runs cannot silently
+  overwrite authored work.
+- Records input identities/content hashes so the context can be reconstructed.
+- Produces distinct packet versions; failed preparation leaves no packet labeled
+  ready. Keep illustrative fixture answers out of synthesis inputs by default.
+- Handles spaces in paths, multiple ordered sources, missing files, and source
+  text containing shell syntax without executing that text.
+- Supports a review against the eight-section template without pretending that
+  structural validity establishes semantic correctness.
+- Documentation distinguishes packet assembly from future model invocation.
+
+Independent scope review completed 2026-12-04. The reviewer supported D02a and
+identified partial-capture recovery and candidate validation as separate gaps.
+Do not imply a blank scaffold is completed synthesis or that pinned inputs make
+model outputs deterministic.
+
+Before implementation, narrow multi-source ordering and output conventions against
+the current capture layout. Do not introduce a database, model provider, crawler,
+UI, general orchestration layer, or automatic platform execution in this ticket.
+
+## Communication and outstanding decisions
+
+Use repository handoffs and user-provided updates as the current exchange with
+platform. Sending messages to another chat requires explicit authorization; this
+managerial role does not imply permission to message arbitrary chats.
+
+Still open: model access/spending, initial discovery sources, review interface,
+and later source retrieval. Those choices do not block saving the foundation or
+building an offline context packet. Do not schedule background runs implicitly.
