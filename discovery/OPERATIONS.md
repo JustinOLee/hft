@@ -1,13 +1,13 @@
 # Discovery engineering ownership
 
-Updated 2026-12-04. Justin has assigned this chat engineering management of
+Updated 2026-12-04. The user has assigned this chat engineering management of
 discovery: coordinate agents, adjust its backlog, create worktrees, review and
 integrate changes, and commit/push as needed. Platform remains independently owned.
 
 ## Checkout and integration boundary
 
 Discovery integration branch: `codex/discovery-manager`.
-Checkout: `/Users/justin/.codex/worktrees/discovery-manager/hft`.
+Checkout: the `discovery-manager` worktree (local paths are not recorded here).
 Starting revision: `b89ea1e` (platform planning only).
 
 The existing uncommitted discovery foundation was copied here, excluding ignored

@@ -14,3 +14,7 @@ config.local.*
 # Recorded market data (big, and regenerable)
 /data/
 /research/data/
+
+# Python caches (they embed absolute local paths)
+__pycache__/
+*.pyc
