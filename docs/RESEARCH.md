@@ -205,6 +205,17 @@ then nothing.
 
 ---
 
+### Update (2026-12-04): the exact settlement index
+
+Kalshi serves BRTI itself, live and historically, through its API (see
+`experiments/kalshi-binary-feed/E-01a-results.md`). The mean of the 60
+one-second BRTI values in `[close − 60 s, close)` reproduces Kalshi's
+official settlement value **to the cent** (7 of 7 markets checked). So the
+K-experiments above, which used Coinbase as a 97% proxy, can be redone with
+the real index.
+
+---
+
 ## Experiments on live recordings
 
 Recordings have every book change and Coinbase tick, so timing questions

@@ -768,6 +768,25 @@ and checks that trading stops. It fails on the old code and passes now.
 Lesson: **a safety check needs its own test**, run against the failure it's
 meant to catch.
 
+### A tweet, a hunch, and the exact settlement price
+
+A tweet said Kalshi's new binary data format "handed everyone a free $1000
+check". The agents' first plan was to measure whether binary messages are
+faster to read than JSON. At our size that hardly matters: microseconds.
+
+Reading Kalshi's docs turned up something better. The same page lists
+**external feeds**, including **BRTI**, the exact Bitcoin index that Kalshi's
+15-minute markets settle on. Until now we used Coinbase as a stand-in, which
+gets the result right 97% of the time. Kalshi also serves the index's
+**history**.
+
+We checked: averaging BRTI over the last 60 seconds (one value per second)
+gives Kalshi's official settlement price **to the cent**, 7 times out of 7.
+Lessons: **check what the data *is* before optimizing how fast you read
+it**, and read the primary source, not just the tweet about it.
+
+New command: `hft get /trade-api/v2/...` makes one signed, read-only request.
+
 ---
 
 ## Where we are

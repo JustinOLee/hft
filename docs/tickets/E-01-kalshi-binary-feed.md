@@ -174,4 +174,8 @@ evidence to replace the production path.
 - 2026-12-04 review: reframed. New E-01a verifies the CF Benchmarks /
   settlement-index feed first; the decode-cost work became E-01b–E-01d and is
   conditional on E-01a's result.
-- Next: start E-01a (docs + read-only capture), record base commit.
+- 2026-12-04: **E-01a answered** (docs + signed REST; live WebSocket capture
+  still pending). Kalshi serves BRTI live and historically as JSON; the
+  history reproduces KXBTC15M settlement values to the cent (7/7). E-01b–d are
+  not needed for this data. Results: `experiments/kalshi-binary-feed/E-01a-results.md`.
+- Next: short read-only capture of `cfbenchmarks_value` to measure relay delay.

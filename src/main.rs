@@ -85,6 +85,7 @@ fn main() -> Result<(), Error> {
             replay(path, check, strategy)
         }
         Some("balance") => balance(),
+        Some("get") => get(args.get(1).map(String::as_str)),
         Some("lab") => lab::cli(&args[1..]),
         _ => Err(USAGE.into()),
     }
@@ -247,6 +248,28 @@ fn balance() -> Result<(), Error> {
     let mut client = http::Client::new(creds.env.rest_host(), REST_CONN);
     let resp = client.request(&mut log, call.method, &call.path, &headers, None)?;
     println!("HTTP {}: {}", resp.status, resp.body_text());
+    eprintln!("(logged to {log_path})");
+    Ok(())
+}
+
+/// `hft get /trade-api/v2/...?query`: one signed, read-only GET, body to
+/// stdout. Only GET, so it can't place or cancel anything. Kalshi signs the
+/// path WITHOUT the query string.
+fn get(path: Option<&str>) -> Result<(), Error> {
+    let Some(full) = path.filter(|p| p.starts_with("/trade-api/")) else {
+        return Err("usage: hft get /trade-api/v2/PATH[?QUERY]".into());
+    };
+    let creds = load_credentials()?;
+    let (mut log, log_path) = new_log("get-")?;
+    log.write(0, "start", json!({ "env": format!("{:?}", creds.env), "tickers": [] }))?;
+    let signed = full.split('?').next().unwrap_or(full);
+    let headers = creds.auth_headers(now_ms(), "GET", signed);
+    let mut client = http::Client::new(creds.env.rest_host(), REST_CONN);
+    let resp = client.request(&mut log, "GET", full, &headers, None)?;
+    if resp.status != 200 {
+        eprintln!("HTTP {}", resp.status);
+    }
+    println!("{}", resp.body_text());
     eprintln!("(logged to {log_path})");
     Ok(())
 }
