@@ -2,6 +2,11 @@
 
 Proposed next action: investigate
 
+Current disposition (2026-12-04): platform E-01a reframed this lead around access
+to the settlement index. The original decoder proposal below is preserved as
+history; it is optional, not the prerequisite for obtaining that data. See section
+8 for findings, evidence limits, and follow-ups.
+
 ## 1. Idea and purpose
 
 Determine whether SBE decoding can improve our Rust platform's local processing
@@ -150,3 +155,32 @@ Unknown: original tweet context, claimed profit mechanism, observed SBE performa
 current live endpoint compatibility, and whether real message distributions resemble
 our initial fixtures. Record resulting ticket/branch, reviewer findings, benchmark
 artifact paths, and the integrate/defer decision here when available.
+
+### E-01a outcome received, 2026-12-04
+
+Platform results committed in `979ed88`:
+[E-01a results](../../../experiments/kalshi-binary-feed/E-01a-results.md).
+Discovery read that report and the user's handoff; it did not independently rerun
+requests or reproduce the calculations.
+
+The report establishes a more useful direction than our initial decoding focus:
+Kalshi documents JSON access to BRTI live data and exposes historical index values.
+Platform reports exact cent-level agreement between a whole-second history average
+and expiration values on seven markets. This is a small historical check, not
+proof of universal timestamp semantics or a profitable signal. Live relay delay,
+live payload behavior, and agreement over more markets remain unverified.
+
+Disposition: defer binary decoding as a research prerequisite; retain it as an
+optional systems-learning experiment. Platform proposes read-only book/index
+capture and BRTI-based reruns of K1–K6. Those are platform proposals, not completed
+work or new execution authorization from this record. The s3 analysis also needs
+rerunning after the per-feed freshness fix; previous results may change.
+
+Discovery lesson: our first interpretation narrowed too quickly to serialization
+performance. Future investigation should ask whether linked documentation exposes
+new data or capabilities in addition to the feature highlighted by the post.
+The tweet's dollar claim remains unverified and its intended mechanism unknown.
+
+Follow-up return expected: capture/data provenance, timestamp semantics, wider
+settlement checks, results with costs and data-quality limits, and a scoped next
+recommendation. Packet preparation remains independent of this work.

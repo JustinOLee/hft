@@ -6,14 +6,12 @@ integrate changes, and commit/push as needed. Platform remains independently own
 
 ## Checkout and integration boundary
 
-Discovery integration branch: `codex/discovery-manager`.
-Checkout: the `discovery-manager` worktree (local paths are not recorded here).
-Starting revision: `1697177` (platform planning only).
-
-The existing uncommitted discovery foundation was copied here, excluding ignored
-local captures. The original copy in `hft-discovery` was left intact to preserve
-the platform team's existing handoff links. It is a historical copy, not the
-discovery editing location. Do not remove or update the other team's files.
+Discovery integration branch: `codex/discovery-next`.
+Starting revision: `979ed88` on `main`, including the sanitized discovery
+foundation and committed repository rules. Development restarted from main after
+history was re-authored; do not push obsolete branches containing original commits.
+The previous discovery checkout is reused with the new branch. Platform's checkout
+and branch remain under its ownership.
 
 Discovery owns `discovery/`. Platform owns its engine, platform tickets, and
 architecture. Cross-boundary changes require coordination; avoid shared runtime
@@ -34,15 +32,17 @@ of a branch does not require immediate publication.
 
 | Item | State | Next action |
 | --- | --- | --- |
-| Foundation and backlog | Verified, being preserved on discovery branch | Keep templates and fixtures available offline |
+| Foundation and backlog | Integrated into main; verified foundation | Keep templates and fixtures available offline |
 | D01 real-source trial | Started: one real lead processed | Add varied unfamiliar sources; record qualitative reviews |
-| D03 platform handoff | Accepted by platform as E-01 | Await platform findings; no discovery blocker |
+| D03 platform handoff | E-01a findings received | Retain results; platform owns follow-ups |
 | D02 repeatable generation | Not implemented | First build a provider-neutral context packet, then select automated generation based on trials |
 | D04 capture reliability | Proposed | Scope separately from synthesis; avoid changing source conventions concurrently |
 
-E-01 acceptance is a successful handoff, not a completed experiment or proof of
-brief quality across other source types. Platform owns schema scoping, decoding,
-correctness tests, benchmarks, and the integrate/defer/reject recommendation.
+E-01a has returned a useful reframing: settlement-index data is accessible through
+JSON, so binary decoding is not necessary for that research. See the handoff's
+outcome record. The broader experiment and live-feed validation remain open.
+Platform owns the proposed captures and research reruns. D02a remains next for
+discovery; no platform follow-up blocks packet preparation.
 
 ## Next bounded ticket: D02a, assemble a manual research packet
 
