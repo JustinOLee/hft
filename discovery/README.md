@@ -41,11 +41,45 @@ original `idea.txt`. It does not assess truth, semantic quality, or profitabilit
 See [evaluation.md](evaluation.md) for the required human review and the initial
 review of the included example briefs.
 
+## Prepare a research packet (D02a)
+
+For a worked example, use the original Kalshi lead and one explicitly selected
+piece of project context. Run from the repository root with a POSIX shell and
+either `shasum` or `sha256sum`.
+
+```sh
+lead=discovery/handoffs/kalshi-binary-feed
+sh discovery/scripts/prepare-packet.sh kalshi-feed \
+  'What capabilities could this feed unlock, and what remains unverified?' \
+  --source "$lead/source.txt" "$lead/provenance.md" \
+  --context src/reactor.rs
+```
+
+For your own capture, substitute its source and provenance files. Repeat
+`--source FILE PROVENANCE` in reading order for replies or related posts.
+Pair each file with its own attribution and mark missing details as unknown.
+Repeat `--context FILE` for relevant code or prior work, or omit it entirely.
+No search or automatic repository selection runs. For a blind trial, leave out
+prior answers and outcome reports.
+
+The command prints a new directory under `discovery/local/packets/ID/`.
+Each run keeps a separate version. Inspect `manifest.tsv` for roles, ordered
+filenames, SHA-256 hashes and origin basenames. `metadata.txt` identifies the
+preparation time and checkout revision. The hashes identify the actual copies,
+including any local edits or external inputs that the revision cannot describe.
+
+Open `instructions.md` in the resulting packet. A writer can use those inputs
+offline to produce a separate draft, then a reviewer can apply `evaluation.md`.
+`READY` indicates successful assembly only. Review source and provenance
+for private material before sharing a packet. Ignored files stay local.
+
+Run `sh discovery/scripts/test-packet.sh` to exercise packet preparation.
+
 ## Boundary and workflow
 
 - `idea-brief-template.md`: agreed handoff format; no machine schema yet.
 - `fixtures/`: preserved input, provenance, and illustrative reviewed briefs.
-- `scripts/`: capture and structural checks only; no source execution.
+- `scripts/`: capture, packet preparation, and offline checks.
 - `local/`: ignored working captures and evolving briefs.
 
 Preserve original material before summarizing. Separate author statements,

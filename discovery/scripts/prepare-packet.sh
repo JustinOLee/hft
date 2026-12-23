@@ -85,9 +85,10 @@ record purpose purpose.txt generated
 copy_input template template.md "$root/idea-brief-template.md"
 
 # Fail closed if the boundary between review guidance and example answers moves.
-awk '/^## Fixture expectations/ { found = 1; exit }
-     { print }
-     END { if (!found) exit 1 }' "$root/evaluation.md" > "$stage/evaluation.md" ||
+awk '/^## Review procedure$/ { review = 1 }
+     /^## Fixture expectations/ { found = 1; exit }
+     review { print }
+     END { if (!review || !found) exit 1 }' "$root/evaluation.md" > "$stage/evaluation.md" ||
     fail 'Cannot isolate review guidance from fixture answers.'
 record evaluation evaluation.md evaluation.md
 

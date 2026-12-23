@@ -35,22 +35,21 @@ of a branch does not require immediate publication.
 | Foundation and backlog | Integrated into main; verified foundation | Keep templates and fixtures available offline |
 | D01 real-source trial | Started: one real lead processed | Add varied unfamiliar sources; record qualitative reviews |
 | D03 platform handoff | E-01a findings received | Retain results; platform owns follow-ups |
-| D02 repeatable generation | Not implemented | First build a provider-neutral context packet, then select automated generation based on trials |
+| D02 repeatable generation | D02a packet preparation integrated | Trial manual synthesis on unfamiliar material before automating |
 | D04 capture reliability | Proposed | Scope separately from synthesis; avoid changing source conventions concurrently |
 
 E-01a has returned a useful reframing: settlement-index data is accessible through
 JSON, so binary decoding is not necessary for that research. See the handoff's
 outcome record. The broader experiment and live-feed validation remain open.
-Platform owns the proposed captures and research reruns. D02a remains next for
-discovery; no platform follow-up blocks packet preparation.
+Platform owns the proposed captures and research reruns. Discovery can run D01 trials independently.
 
-## Next bounded ticket: D02a, assemble a manual research packet
+## D02a — Offline research packets
 
 Purpose: remove repeated manual context gathering while preserving the ability
 to use a human or any assistant. This is preparation for synthesis, not a model
 integration and not a generated brief.
 
-Inputs: one captured source directory, preserved source/provenance, current brief
+Inputs include ordered source and provenance pairs, the current brief
 template, evaluation instructions, and explicitly selected optional project context.
 Output: a separately stored packet with clear source boundaries, input inventory,
 and instructions to create a draft brief. Raw sources must not be rewritten.
@@ -76,15 +75,27 @@ identified partial-capture recovery and candidate validation as separate gaps.
 Do not imply a blank scaffold is completed synthesis or that pinned inputs make
 model outputs deterministic.
 
-Before implementation, narrow multi-source ordering and output conventions against
-the current capture layout. Do not introduce a database, model provider, crawler,
-UI, general orchestration layer, or automatic platform execution in this ticket.
+The two worktrees start at `17337cc`. The packet author on `codex/d02a-packet`
+owns only the shell assembler. The test author on `codex/d02a-checks` owns
+the independent offline acceptance suite. The discovery manager owns the
+[usage contract](README.md#prepare-a-research-packet-d02a), review and integration.
+Source and provenance pairs use argument order. A fresh version under
+`local/packets/ID/` keeps each run separate from authored briefs.
+
+### Integration evidence
+
+The assembler (`5458f1a`) and tests (`016978c`) were integrated at `768c2b4`.
+Manager review added a source ordering assertion and isolated the review rubric
+from repository-specific setup instructions. Independent review found no material
+issues. Both `sh discovery/scripts/check.sh` and `sh discovery/scripts/test-packet.sh`
+passed. The README example verified the real checkout revision, private directory
+permissions, ignored output and exact context copy. The original Kalshi lead
+was already familiar, so this exercise does not count as a blind D01 trial.
 
 ## Communication and outstanding decisions
 
-Use repository handoffs and user-provided updates as the current exchange with
-platform. Sending messages to another chat requires explicit authorization; this
-managerial role does not imply permission to message arbitrary chats.
+The user authorized direct project coordination with the platform chat for
+handoffs, questions, status and results. Keep durable findings in the repository.
 
 Still open: model access/spending, initial discovery sources, review interface,
 and later source retrieval. Those choices do not block saving the foundation or

@@ -62,6 +62,11 @@ tab=$(printf '\t')
         printf '%s %s\n' "$role" "$file"
     done
 } <"$packet/manifest.tsv" >rows
+awk '$1 == "source" { print $2 }' rows >source-order
+diff - source-order <<'EXPECTED'
+source-1.txt
+source-2.txt
+EXPECTED
 sort rows >sorted
 diff - sorted <<'EXPECTED'
 context context-1.txt
