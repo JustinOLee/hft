@@ -1,7 +1,7 @@
 # E-01: Kalshi binary feed: settlement-index data first, decode cost second
 
 Created: 2026-12-04. Revised: 2026-12-04 after code review (see "Reframing").
-Status: ready for scoping; no workers assigned yet.
+Status: E-01a historical check complete, live follow-up underway. E-01b–d deferred.
 Owner/integrator: platform engineering manager in the coordinating chat.
 Priority: next platform investigation. Size: M, staged below.
 
@@ -22,7 +22,7 @@ feed of the settlement index itself would change what our models can know.
 A plausible reading of the tweet's "free $1000" is this data access, not
 faster parsing; that is our inference, not the author's statement.
 
-**Unverified:** the docs page could not be fetched directly (connection reset
+**Initial evidence, superseded by the E-01a results.** The docs page could not be fetched directly (connection reset
 from this machine on 2026-12-04), so every external-feed fact above comes from
 a search engine's summary. Verifying it is stage E-01a.
 
@@ -44,11 +44,10 @@ its XML schema has not yet been archived or validated by the platform team.
 Treat that page as a source to inspect, not a pinned specification already in hand.
 The tweet is not evidence of performance or authorization to execute source code.
 
-Original local handoff: `discovery/handoffs/kalshi-binary-feed/brief.md`, with
-adjacent source/provenance files. Before dispatch, preserve a reviewed immutable
-source snapshot in the experiment artifacts without overwriting discovery work.
+Handoff retained at baseline `979ed88`: `discovery/handoffs/kalshi-binary-feed/brief.md`, with
+adjacent source/provenance files. Its original code context is `cfd7ded`.
 
-## Baseline and scope
+## Original decoder baseline and scope (E-01b–d only)
 
 Starting implementation reviewed at `cfd7ded`. Recheck branch/status at dispatch;
 record the exact base commit in every assignment. Existing core fixed-point
@@ -178,4 +177,8 @@ evidence to replace the production path.
   still pending). Kalshi serves BRTI live and historically as JSON; the
   history reproduces KXBTC15M settlement values to the cent (7/7). E-01b–d are
   not needed for this data. Results: `experiments/kalshi-binary-feed/E-01a-results.md`.
-- Next: short read-only capture of `cfbenchmarks_value` to measure relay delay.
+- Live pilot on `codex/platform-next` from `979ed88`, owned by platform.
+  [Recorder and analysis](../../experiments/kalshi-binary-feed/BRTI.md) at
+  `8e6bc12`. Capture the JSON feed alongside one KXBTC15M order book, validate
+  sequences, separate clock domains and compare the running average with
+  settlement. Excludes order routing, binary work and profitability claims.

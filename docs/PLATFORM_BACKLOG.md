@@ -1,8 +1,8 @@
 # Platform capabilities and development backlog
 
-Updated: 2026-12-04. Code reviewed: `cfd7ded`, on `codex/hft-discovery`.
-Status: E-01 is the next scheduled platform investigation; implementation has
-not started. The platform engineering manager owns assignment, review, and
+Platform baseline `979ed88` on `codex/platform-next`. E-01a now includes a
+read-only BRTI and book recorder. See the [pilot method](../experiments/kalshi-binary-feed/BRTI.md).
+The platform engineering manager owns assignment, review, and
 integration under the user's 2026-12-04 delegation. Discovery remains independent.
 This document is the current prioritization;
 `PLAN.md` remains the original learning progression, not a completion tracker.
@@ -45,7 +45,7 @@ or report engine. It does not mean supporting every asset class or venue upfront
 | Models and decisions | Point/average probability models, EWMA volatility, selectable spot source, `none`, `always_up`, fair-value taker/maker | Binary BTC assumptions embedded in simulator and strategy view |
 | Paper execution | Delayed taker orders walking asks, cash limits, approximate maker fills/cancels, fees, settlement | Buy-only intents, reusable recorded depth, simplified priority, no full pending-exposure reservation |
 | Evaluation | P&L/fee/fill summary, Brier scores, per-evaluation CSV, Python history analysis and train/test sweeps | Cash settles at end of replay; proxy outcomes can enter results; no complete durable run artifact |
-| Tests | 38 Rust tests pass with `cargo test --locked` on review date | No live API check, historical-result reproduction, or full failure/soak suite was performed |
+| Tests | 39 Rust tests pass with `cargo test --locked` on review date | The live pilot covers selected market-data endpoints only |
 
 Primary code: [entry points](../src/main.rs), [core state](../src/sm.rs),
 [reactor](../src/reactor.rs), [lab CLI](../src/lab/mod.rs),
@@ -74,8 +74,8 @@ results are historical claims to audit, not newly verified venue facts.
 
 ## Priority and sizing
 
-Experiment readiness is question-specific. E-01 measures local decoding and
-book correctness; it does not require the paper-trading P0 backlog. P0 items
+Experiment readiness is question-specific. E-01 examines index timing and
+settlement mechanics and it does not require the paper-trading P0 backlog. P0 items
 remain prerequisites where a strategy experiment depends on their correctness.
 Do not postpone every experiment until research platform v1 is complete.
 
@@ -88,31 +88,19 @@ modules with fixtures; L = integration milestone to break down after design.
 All items below are open. Dependencies indicate prerequisites for completion;
 independent investigation and fixture preparation can start sooner.
 
-## Next investigation: E-01 — Kalshi settlement-index feed, then JSON/SBE cost
+## E-01 — Kalshi settlement-index feed
 
-Revised 2026-12-04: first verify whether Kalshi's external-feeds endpoint
-streams the CF Benchmarks index that settles KXBTC15M (E-01a). The decode-cost
-question below is now conditional on that result. See the ticket.
+[Discovery brief](../discovery/handoffs/kalshi-binary-feed/brief.md) and
+[platform ticket](tickets/E-01-kalshi-binary-feed.md). The [initial investigation](../experiments/kalshi-binary-feed/E-01a-results.md)
+found JSON access to BRTI and reproduced seven settlements using history.
+The read-only follow-up tests live delivery and alignment with the order book.
+No paper execution or binary codec is required. Keep E-01b–d optional.
 
-Status: ready for protocol/fixture scoping. Owner: platform engineering manager.
-Detailed ticket: [E-01](tickets/E-01-kalshi-binary-feed.md).
-Source: discovery handoff `discovery/handoffs/kalshi-binary-feed/brief.md` in
-the current worktree (currently untracked; preserve and snapshot it before workers
-need it). The platform ticket is self-contained and does not require that local path.
-
-Question: can a narrowly supported binary decoder reduce local processing cost
-while producing the same fixed-point book transitions and recovery behavior?
-This is a systems-learning experiment; the source's dollar claim is unsupported.
-
-Execution: pin protocol/schema and independent expected fixtures, prove
-equivalence, then benchmark equivalent work. Complete with a reproducible result
-and an integrate/defer/reject recommendation; a speedup is not required.
-No dependency on P-01–P-15. Reuse narrow pieces of P-06/P-07/P-09 as needed,
-without marking those broader platform tickets complete.
-
-Live binary capture, production integration, queue optimization, trading,
-and strategy changes are excluded. Existing live binary logs contain only
-payload length; lossless logging is a later integration prerequisite.
+Next research questions include whether price responses persist across independent
+markets and how K1–K6 change under BRTI. Verify the timing of each historical
+input before using it for prediction. A settlement reconstruction may use
+information that was unavailable to a trader. Retain P-01 and P-02 as separate
+reliability work, including reanalysis of s3 after the spot freshness change.
 
 ## P0 — establish trustworthy inputs and results
 
@@ -367,8 +355,8 @@ P-08. This backlog does not itself initiate a funded trial.
 
 ## Execution order and release checkpoints
 
-1. **Immediate experiment:** E-01a: verify the settlement-index feed with docs
-   and a read-only capture. Run the decode-cost stages only if E-01a calls for them.
+1. **E-01a follow-up** Record BRTI and the matching book, then assess coverage
+   and timing before expanding the study. Binary work remains deferred.
 2. **First reliability slice:** P-01 plus targeted regression fixtures, then P-02. Add the
    minimal offline demo scaffolding from P-07 alongside these. This addresses
    a known correctness path and gives a visible, teachable result quickly.
@@ -395,6 +383,3 @@ Profile before optimizing; use concrete experiments to justify generalization.
   adverse-selection analysis, or a user-selected discovery brief?
 - Is live execution a desired destination at all? It is not necessary for a
   complete learning, résumé, and paper-research platform.
-
-No files in `discovery/` or trading implementation were changed by this backlog
-task. The 38-test suite passed; it does not yet cover the gaps identified above.
