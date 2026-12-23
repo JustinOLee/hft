@@ -5,11 +5,12 @@ Assessment date: 2026-12-03. Scope: `discovery/`, inspected in the
 to implement every item or a commitment to a particular architecture.
 
 Status update 2026-12-04: active discovery development moved to
-`codex/discovery-manager`; see [OPERATIONS.md](OPERATIONS.md). The Kalshi binary
+`codex/discovery-next` from sanitized main `979ed88`; see [OPERATIONS.md](OPERATIONS.md). The Kalshi binary
 feed brief was accepted by platform as E-01 (planning commit `1697177`). D03's
-initial handoff has succeeded; experiment results and follow-up remain pending.
+initial handoff has succeeded; E-01a results are recorded in the handoff. Live-feed
+validation and research follow-ups remain with platform.
 D01 has one real-source example, not a completed varied-source evaluation.
-The capability table below records the original assessment before that handoff.
+D02a is integrated on the discovery branch. The next trial uses these packets for D01.
 
 ## Product direction
 
@@ -28,8 +29,9 @@ Automated discovery should expand that working process rather than define it.
 | Capability | Current implementation | Limit |
 | --- | --- | --- |
 | Capture supplied text | Shell helper preserves bytes and creates provenance prompts and a blank brief | One input file per invocation; collections are assembled manually |
+| Prepare research packets | [Offline versioned inputs and manifest](README.md#prepare-a-research-packet-d02a) | Drafting and review remain manual |
 | Protect existing captures | Duplicate IDs fail; local captures are Git-ignored | No backup/export workflow or transactional recovery from partial capture |
-| Consistent handoff | Eight-section Markdown template with proposed next action | No generated synthesis or downstream handoff trial |
+| Consistent handoff | Eight-section Markdown template with proposed next action | Manual synthesis, one accepted handoff |
 | Illustrative examples | Learning path, profit boast, technical failure | Hand-authored; two synthetic; failure example tailored to known code |
 | Structural checking | Fixture files, headings, action labels, synthetic labels, exact `idea.txt` copy | Does not validate arbitrary local briefs or semantic quality |
 | Qualitative evaluation | Written review procedure and source-specific expectations | No blind evaluation of a generation workflow |
@@ -63,7 +65,7 @@ Use failures to revise the template or instructions. No dependency.
 
 ### D02 — Repeatable brief-generation workflow (P0)
 
-**Problem:** Synthesis currently relies on manually assembling context for an agent.
+**Problem:** D02a assembles the inputs. Producing and reviewing a draft still requires a separate manual step.
 
 **Work:** Define a repeatable input bundle: preserved sources, provenance,
 template, user purpose, relevant project context, and prior related briefs.
