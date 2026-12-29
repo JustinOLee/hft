@@ -8,8 +8,10 @@ supports historical research. A useful experiment may find no performance gain
 or trading edge. Do not make profitability a requirement unless the ticket
 explicitly defines an appropriate evaluation.
 
-The platform engineering manager in the coordinating chat owns prioritization,
-assignments, shared design decisions, review, and integration. The user has
+See [Roles and handoffs](docs/ROLES.md) for decision ownership across Discovery,
+Quantitative Research, and Platform Engineering. Within Platform Engineering,
+the coordinating manager owns prioritization, assignments, shared design
+decisions, review, and integration. The user has
 authorized routine agent delegation, worktree creation, backlog changes, and Git
 operations including pushes. Apply that authorization within the assigned task;
 it does not expand an offline experiment into live trading.
@@ -69,12 +71,14 @@ The coordinator integrates reviewed work sequentially and validates the combined
 result. Record completed work and limitations in the assigned ticket; leave
 unrelated backlog reprioritization to the coordinator.
 
-## Discovery and platform handoffs
+## Discovery, research, and platform handoffs
 
 Discovery owns source selection/provenance, interpretation, brief quality, and
 decision history. Its workflow is: select ordered sources, state the purpose,
 select relevant context, prepare a versioned packet, generate/review a brief,
-hand selected work to platform, and retain the outcome.
+route research questions to Quantitative Research and engineering requests to
+Platform Engineering, and retain the outcome. Link related requests when both
+teams are involved.
 
 Packets contain explicitly selected inputs with separate attribution, purpose,
 optional project context, the brief template/evaluation instructions, and a
