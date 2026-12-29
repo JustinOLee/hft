@@ -23,6 +23,7 @@
 
 use std::collections::BTreeSet;
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -51,12 +52,68 @@ const POLY_REST_HOST: &str = "gamma-api.polymarket.com";
 /// Every feed the recorder knows, in the default order.
 pub const ALL_FEEDS: &[&str] = &["coinbase", "kraken", "polymarket"];
 
-/// Record until `minutes` have passed (or forever, until Ctrl-C).
+// The CLI runs one recorder per process. The handler only stores a flag.
+//
+// An in-flight blocking call must return before its worker can see that flag
+// and finish the compressor. WebSocket reads time out after 1 s, but DNS,
+// TCP connect, TLS and WebSocket handshakes, HTTP requests and socket writes
+// have no timeout of ours, so a silent server can hold a worker indefinitely.
+// A second Ctrl-C therefore kills the process (SA_RESETHAND), leaving any
+// unfinished log without its feed_end and gzip trailer.
+static STOP: AtomicBool = AtomicBool::new(false);
+
+#[cfg(unix)]
+struct InterruptHandler(libc::sigaction);
+
+#[cfg(unix)]
+impl InterruptHandler {
+    fn install() -> io::Result<Self> {
+        extern "C" fn interrupt(_: libc::c_int) {
+            STOP.store(true, Ordering::Relaxed);
+        }
+
+        // SAFETY: initialize an empty mask and a static C handler with the
+        // one-argument SIGINT signature. SA_RESETHAND restores the default
+        // action after the first signal. Save the old disposition
+        // for restoration once all recorder threads have exited.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            let mut previous = std::mem::zeroed();
+            action.sa_sigaction = interrupt as *const () as libc::sighandler_t;
+            action.sa_flags = libc::SA_RESETHAND;
+            if libc::sigemptyset(&mut action.sa_mask) != 0
+                || libc::sigaction(libc::SIGINT, &action, &mut previous) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self(previous))
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for InterruptHandler {
+    fn drop(&mut self) {
+        // SAFETY: install obtained this action from sigaction for SIGINT.
+        unsafe { libc::sigaction(libc::SIGINT, &self.0, std::ptr::null_mut()); }
+    }
+}
+
+/// Record until `minutes` have passed (or until Ctrl-C on Unix).
 ///
 /// `feeds` picks which feeds to record. Each writes its own file, so a feed
 /// can even be added to a session that's already being recorded, by a
 /// second `hft lab record --feeds kraken` into the same folder.
 pub fn record(dir: &str, minutes: Option<u64>, feeds: &[String]) -> Result<(), Error> {
+    record_with(dir, minutes, feeds, run_feed)
+}
+
+fn record_with(
+    dir: &str,
+    minutes: Option<u64>,
+    feeds: &[String],
+    run: fn(&str, &mut EventLog, Option<Instant>) -> Result<(), Error>,
+) -> Result<(), Error> {
     if dir.is_empty() || feeds.is_empty() {
         return Err("record requires a directory and at least one feed".into());
     }
@@ -74,43 +131,84 @@ pub fn record(dir: &str, minutes: Option<u64>, feeds: &[String]) -> Result<(), E
         let secs = m.checked_mul(60).filter(|s| *s > 0).ok_or("invalid --minutes")?;
         Instant::now().checked_add(Duration::from_secs(secs)).ok_or("--minutes too large")
     }).transpose()?;
+    STOP.store(false, Ordering::Relaxed);
+    #[cfg(unix)]
+    let _handler = InterruptHandler::install()?;
+    #[cfg(not(unix))]
+    eprintln!("warning: clean Ctrl-C shutdown requires Unix. Use --minutes to finalize logs.");
     std::fs::create_dir_all(dir)?;
     // One small "start" file per recorder process (named by its start time,
     // so a second recorder in the same folder doesn't collide).
     let mut session = EventLog::create(&format!("{dir}/session-{}.log", now_s()))?;
     session.write(SESSION_CONN, "start", json!({ "feed_schema": 1, "window_s": WINDOW_S, "minutes": minutes, "feeds": feeds }))?;
     eprintln!("recording {feeds:?} to {dir}/ {}", minutes.map_or("until Ctrl-C".into(), |m| format!("for {m} min")));
+    #[cfg(unix)]
+    eprintln!("Ctrl-C stops and finalizes the logs; a second Ctrl-C kills without finalizing.");
 
     // Finish opening every sink before any network worker starts.
     let logs = feeds.iter().map(|feed| EventLog::create_lab(&format!("{dir}/{feed}.log.gz")))
         .collect::<io::Result<Vec<_>>>()?;
     let mut threads = Vec::new();
+    let mut failures = Vec::new();
     for (feed, mut log) in feeds.iter().zip(logs) {
         let name = feed.clone();
-        threads.push(thread::spawn(move || -> Result<(), Error> {
-            match name.as_str() {
-                "coinbase" => keep_running(COINBASE_CONN, &name, &mut log, deadline, coinbase_once),
-                "kraken" => keep_running(KRAKEN_CONN, &name, &mut log, deadline, kraken_once),
-                "polymarket" => {
-                    let mut pm = Polymarket::new();
-                    keep_running(POLY_WS_CONN, &name, &mut log, deadline, |log, d| pm.run_once(log, d));
-                    pm.final_resolutions(&mut log);
-                }
-                _ => unreachable!("validated feed"),
+        let worker = thread::Builder::new().spawn(move || -> Result<(), Error> {
+            // A failed worker must wake its peers even if the main thread
+            // is joining a different, otherwise unbounded recording first.
+            let result = std::panic::catch_unwind(move || -> Result<(), Error> {
+                run(&name, &mut log, deadline)?;
+                log.finish_lab()?;
+                Ok(())
+            }).unwrap_or_else(|_| Err("recorder thread panicked".into()));
+            if result.is_err() {
+                STOP.store(true, Ordering::Relaxed);
             }
-            log.finish_lab()?;
-            Ok(())
-        }));
+            result
+        });
+        match worker {
+            Ok(t) => threads.push((feed, t)),
+            Err(e) => {
+                STOP.store(true, Ordering::Relaxed);
+                failures.push(format!("{feed}: {e}"));
+                break;
+            }
+        }
     }
-    for t in threads {
-        t.join().map_err(|_| "a recorder thread panicked")??;
+    for (feed, t) in threads {
+        if let Err(e) = t.join().unwrap_or_else(|_| Err("recorder thread panicked".into())) {
+            failures.push(format!("{feed}: {e}"));
+        }
+    }
+    if !failures.is_empty() {
+        return Err(failures.join(", ").into());
     }
     eprintln!("done: {dir}/");
     Ok(())
 }
 
-fn past(deadline: Option<Instant>) -> bool {
-    deadline.is_some_and(|d| Instant::now() >= d)
+fn run_feed(name: &str, log: &mut EventLog, deadline: Option<Instant>) -> Result<(), Error> {
+    match name {
+        "coinbase" => keep_running(COINBASE_CONN, name, log, deadline, coinbase_once),
+        "kraken" => keep_running(KRAKEN_CONN, name, log, deadline, kraken_once),
+        "polymarket" => {
+            let mut pm = Polymarket::new();
+            keep_running(POLY_WS_CONN, name, log, deadline, |log, d| pm.run_once(log, d))?;
+            pm.final_resolutions(log)
+        }
+        _ => unreachable!("validated feed"),
+    }
+}
+
+fn stopping(deadline: Option<Instant>) -> bool {
+    STOP.load(Ordering::Relaxed) || deadline.is_some_and(|d| Instant::now() >= d)
+}
+
+fn wait(delay: Duration, deadline: Option<Instant>) {
+    let until = Instant::now() + delay;
+    let until = deadline.map_or(until, |d| d.min(until));
+    while !stopping(Some(until)) {
+        thread::sleep(until.saturating_duration_since(Instant::now()).min(Duration::from_millis(100)));
+    }
 }
 
 /// Call `once` again and again until the deadline. `once` returns Ok when it
@@ -122,19 +220,21 @@ fn keep_running(
     log: &mut EventLog,
     deadline: Option<Instant>,
     mut once: impl FnMut(&mut EventLog, Option<Instant>) -> Result<(), Error>,
-) {
+) -> Result<(), Error> {
     let mut backoff = Duration::from_secs(1);
-    while !past(deadline) {
+    while !stopping(deadline) {
         match once(log, deadline) {
             Ok(()) => backoff = Duration::from_secs(1),
+            Err(e) if log.lab_failed() => return Err(e),
             Err(e) => {
                 eprintln!("{name}: {e}; retrying in {backoff:?}");
-                let _ = log.write(conn, "feed_error", json!(e.to_string()));
-                thread::sleep(backoff);
+                log.write(conn, "feed_error", json!(e.to_string()))?;
+                wait(backoff, deadline);
                 backoff = (backoff * 2).min(Duration::from_secs(30));
             }
         }
     }
+    Ok(())
 }
 
 type Ws = WebSocket<TlsStream>;
@@ -205,7 +305,10 @@ fn ws_read(log: &mut EventLog, conn: u64, ws: &mut Ws, dog: &mut Watchdog) -> Re
             Err("server closed the websocket".into())
         }
         Ok(_) => Ok(None),
-        Err(tungstenite::Error::Io(e)) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+        // Interrupted: Ctrl-C happened to land on this thread. Not a failure.
+        Err(tungstenite::Error::Io(e))
+            if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) =>
+        {
             let _ = ws.flush(); // send any queued pong
             Ok(None)
         }
@@ -226,7 +329,7 @@ fn coinbase_once(log: &mut EventLog, deadline: Option<Instant>) -> Result<(), Er
     let sub = json!({ "type": "subscribe", "product_ids": ["BTC-USD"], "channels": ["ticker"] });
     ws_send(log, COINBASE_CONN, &mut ws, sub.to_string())?;
     let mut dog = Watchdog::new();
-    while !past(deadline) {
+    while !stopping(deadline) {
         dog.check(log, COINBASE_CONN, &mut ws)?;
         if let Some(text) = ws_read(log, COINBASE_CONN, &mut ws, &mut dog)? {
             log.write(COINBASE_CONN, "ws_in", json!(text))?;
@@ -247,7 +350,7 @@ fn kraken_once(log: &mut EventLog, deadline: Option<Instant>) -> Result<(), Erro
     let sub = json!({ "method": "subscribe", "params": { "channel": "ticker", "symbol": ["BTC/USD"], "event_trigger": "bbo" } });
     ws_send(log, KRAKEN_CONN, &mut ws, sub.to_string())?;
     let mut dog = Watchdog::new();
-    while !past(deadline) {
+    while !stopping(deadline) {
         dog.check(log, KRAKEN_CONN, &mut ws)?;
         if let Some(text) = ws_read(log, KRAKEN_CONN, &mut ws, &mut dog)? {
             log.write(KRAKEN_CONN, "ws_in", json!(text))?;
@@ -286,9 +389,10 @@ impl Polymarket {
         let window = now_s() / WINDOW_S * WINDOW_S;
         // HTTP lookups happen here, while no websocket is open, so they
         // never delay (and so mis-timestamp) book messages.
-        self.check_resolutions(log, now_s())?;
+        self.check_resolutions(log, now_s(), deadline)?;
         let mut tokens = Vec::new();
         for start in [window, window + WINDOW_S] {
+            if stopping(deadline) { return Ok(()); }
             if let Some(m) = self.fetch_market(log, start)? {
                 tokens.push(m["up_token"].clone());
                 tokens.push(m["down_token"].clone());
@@ -297,6 +401,7 @@ impl Polymarket {
                 }
             }
         }
+        if stopping(deadline) { return Ok(()); }
         if tokens.is_empty() {
             return Err(format!("no btc-updown-5m market found for window {window}").into());
         }
@@ -305,7 +410,7 @@ impl Polymarket {
         ws_send(log, POLY_WS_CONN, &mut ws, json!({ "assets_ids": tokens, "type": "market" }).to_string())?;
         let mut last_ping = Instant::now();
         let mut dog = Watchdog::new();
-        while !past(deadline) && now_s() / WINDOW_S * WINDOW_S == window {
+        while !stopping(deadline) && now_s() / WINDOW_S * WINDOW_S == window {
             dog.check(log, POLY_WS_CONN, &mut ws)?;
             // Polymarket drops connections that stay silent; it wants a
             // "PING" text message about every 10 seconds.
@@ -318,7 +423,8 @@ impl Polymarket {
             }
         }
         ws_close(&mut ws);
-        log.write(POLY_WS_CONN, "tcp_close", json!("window rollover"))?;
+        let reason = if stopping(deadline) { "recording stopped" } else { "window rollover" };
+        log.write(POLY_WS_CONN, "tcp_close", json!(reason))?;
         Ok(())
     }
 
@@ -355,7 +461,7 @@ impl Polymarket {
     /// Write a "resolution" event for every finished window we know about
     /// that has been settled. Polymarket settles about 5 minutes after the
     /// window ends, so only ask about windows that ended a while ago.
-    fn check_resolutions(&mut self, log: &mut EventLog, now: u64) -> Result<(), Error> {
+    fn check_resolutions(&mut self, log: &mut EventLog, now: u64, deadline: Option<Instant>) -> Result<(), Error> {
         let due: Vec<u64> = self
             .announced
             .iter()
@@ -363,6 +469,7 @@ impl Polymarket {
             .filter(|s| !self.resolved.contains(s) && s + WINDOW_S + 60 <= now)
             .collect();
         for start in due {
+            if stopping(deadline) { break; }
             let Some(m) = self.fetch_market(log, start)? else { continue };
             let up_price = m["up_price"].as_str().unwrap_or("");
             // Once settled, the winner's price is exactly 1 and the loser's 0.
@@ -376,23 +483,35 @@ impl Polymarket {
 
     /// After the deadline: wait (up to ~8 min) for the last windows to settle,
     /// so a backtest of this session knows how they ended.
-    fn final_resolutions(&mut self, log: &mut EventLog) {
+    fn final_resolutions(&mut self, log: &mut EventLog) -> Result<(), Error> {
+        self.poll_resolutions(log, Self::check_resolutions)
+    }
+
+    /// The polling loop, with the lookup passed in so tests can run it offline.
+    fn poll_resolutions(
+        &mut self,
+        log: &mut EventLog,
+        check: fn(&mut Self, &mut EventLog, u64, Option<Instant>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        if stopping(None) { return Ok(()); }
         let last_end = self.announced.iter().map(|s| s + WINDOW_S).filter(|&e| e <= now_s()).max();
-        let Some(last_end) = last_end else { return };
+        let Some(last_end) = last_end else { return Ok(()) };
         let give_up = Instant::now() + Duration::from_secs(480);
         // Settlement takes about 5 minutes after a window ends (measured).
         eprintln!("polymarket: waiting for the last windows to settle (up to 8 min)...");
-        while Instant::now() < give_up {
+        while !stopping(Some(give_up)) {
             let pending = self.announced.iter().any(|s| s + WINDOW_S <= last_end && !self.resolved.contains(s));
             if !pending {
                 break;
             }
             // Pretend it's later so recently ended windows are asked about too.
-            if let Err(e) = self.check_resolutions(log, now_s() + 60) {
+            if let Err(e) = check(self, log, now_s() + 60, Some(give_up)) {
+                if log.lab_failed() { return Err(e); }
                 eprintln!("polymarket: {e}");
             }
-            thread::sleep(Duration::from_secs(20));
+            wait(Duration::from_secs(20), Some(give_up));
         }
+        Ok(())
     }
 }
 
@@ -411,6 +530,218 @@ mod tests {
             let feeds: Vec<_> = list.into_iter().map(String::from).collect();
             assert!(record(dir.to_str().unwrap(), Some(minutes), &feeds).is_err());
             assert!(!dir.exists());
+        }
+    }
+
+    // STOP and the SIGINT disposition are process-wide, so each scenario runs
+    // in its own copy of the test binary. Feeds are synthetic: no network.
+    #[cfg(unix)]
+    mod interrupt {
+        use super::*;
+        use crate::lab::source::Source;
+        use std::os::unix::process::ExitStatusExt;
+        use std::path::{Path, PathBuf};
+        use std::process::{Child, Command, ExitStatus, Stdio};
+
+        const CASE: &str = "HFT_TEST_RECORD_CASE";
+        const DIR: &str = "HFT_TEST_RECORD_DIR";
+        const LIMIT: Duration = Duration::from_secs(10);
+
+        fn mark(log_dir: &str, name: &str) {
+            std::fs::write(format!("{log_dir}/{name}"), "").unwrap();
+        }
+
+        fn dir() -> String {
+            std::env::var(DIR).unwrap()
+        }
+
+        fn event(name: &str, log: &mut EventLog) -> Result<(), Error> {
+            let conn = match name {
+                "coinbase" => COINBASE_CONN,
+                "kraken" => KRAKEN_CONN,
+                _ => POLY_WS_CONN,
+            };
+            log.write(conn, "ws_in", json!("synthetic"))?;
+            Ok(())
+        }
+
+        fn stream(name: &str, log: &mut EventLog, deadline: Option<Instant>) -> Result<(), Error> {
+            keep_running(COINBASE_CONN, name, log, deadline, |log, d| {
+                event(name, log)?;
+                mark(&dir(), &format!("ready-{name}"));
+                while !stopping(d) {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Ok(())
+            })
+        }
+
+        /// One worker streaming, one in a long retry delay, one polling.
+        fn clean(name: &str, log: &mut EventLog, deadline: Option<Instant>) -> Result<(), Error> {
+            match name {
+                "coinbase" => stream(name, log, deadline),
+                "kraken" => {
+                    event(name, log)?;
+                    mark(&dir(), "ready-kraken");
+                    wait(Duration::from_secs(600), deadline);
+                    Ok(())
+                }
+                _ => {
+                    event(name, log)?;
+                    let mut pm = Polymarket::new();
+                    pm.announced.insert(0); // long ended, never resolved
+                    pm.poll_resolutions(log, |_, _, _, _| {
+                        mark(&dir(), "ready-polymarket");
+                        Ok(())
+                    })
+                }
+            }
+        }
+
+        fn stuck(name: &str, log: &mut EventLog, deadline: Option<Instant>) -> Result<(), Error> {
+            if name == "coinbase" {
+                stream(name, log, deadline)?;
+                mark(&dir(), "saw-stop");
+            } else {
+                event(name, log)?;
+                mark(&dir(), "ready-kraken");
+                thread::sleep(Duration::from_secs(600)); // a call that never returns
+            }
+            Ok(())
+        }
+
+        fn failing(name: &str, log: &mut EventLog, deadline: Option<Instant>) -> Result<(), Error> {
+            if name == "coinbase" {
+                return stream(name, log, deadline);
+            }
+            event(name, log)?;
+            while !Path::new(&format!("{}/ready-coinbase", dir())).exists() {
+                thread::sleep(Duration::from_millis(10));
+            }
+            if std::env::var(CASE).unwrap() == "panic" {
+                panic!("synthetic panic");
+            }
+            Err("synthetic failure".into())
+        }
+
+        /// Strict replay's reader: rejects a missing feed_end or gzip trailer.
+        fn read_back(dir: &str, feed: &str) -> Result<u64, Error> {
+            let mut source = Source::open(&format!("{dir}/{feed}.log.gz"))?;
+            while source.next()?.is_some() {}
+            Ok(source.coverage.events)
+        }
+
+        #[test]
+        #[ignore = "helper process for the tests below"]
+        fn child() {
+            let Ok(case) = std::env::var(CASE) else { return };
+            let feeds = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            let dir = dir();
+            match case.as_str() {
+                "clean" => record_with(&dir, None, &feeds(ALL_FEEDS), clean).unwrap(),
+                "stuck" => record_with(&dir, None, &feeds(&["coinbase", "kraken"]), stuck).unwrap(),
+                _ => {
+                    // Join order puts the healthy, unbounded feed first.
+                    let e = record_with(&dir, None, &feeds(&["coinbase", "kraken"]), failing).unwrap_err();
+                    assert!(e.to_string().starts_with("kraken: "), "{e}");
+                    assert_eq!(read_back(&dir, "coinbase").unwrap(), 1);
+                    assert!(read_back(&dir, "kraken").is_err());
+                }
+            }
+            mark(&dir, "returned");
+        }
+
+        struct Run {
+            child: Child,
+            dir: PathBuf,
+        }
+
+        impl Run {
+            fn start(case: &str) -> Run {
+                let dir = std::env::temp_dir().join(format!("hft-stop-{case}-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dir);
+                let child = Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "lab::feeds::tests::interrupt::child", "--ignored", "--nocapture"])
+                    .env(CASE, case)
+                    .env(DIR, &dir)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap();
+                Run { child, dir }
+            }
+
+            fn await_file(&self, name: &str) {
+                let start = Instant::now();
+                while !self.dir.join(name).exists() {
+                    assert!(start.elapsed() < LIMIT, "no {name}");
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+
+            fn interrupt(&self) {
+                // SAFETY: signals only the child this struct spawned and has not reaped.
+                assert_eq!(unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGINT) }, 0);
+            }
+
+            fn exit(&mut self) -> ExitStatus {
+                let start = Instant::now();
+                loop {
+                    if let Some(status) = self.child.try_wait().unwrap() {
+                        return status;
+                    }
+                    assert!(start.elapsed() < LIMIT, "child did not exit");
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+
+            fn path(&self) -> &str {
+                self.dir.to_str().unwrap()
+            }
+        }
+
+        impl Drop for Run {
+            fn drop(&mut self) {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                let _ = std::fs::remove_dir_all(&self.dir);
+            }
+        }
+
+        #[test]
+        fn ctrl_c_finalizes_every_feed_including_delays_and_polling() {
+            let mut run = Run::start("clean");
+            for feed in ALL_FEEDS {
+                run.await_file(&format!("ready-{feed}"));
+            }
+            run.interrupt();
+            assert!(run.exit().success());
+            run.await_file("returned");
+            for feed in ALL_FEEDS {
+                assert_eq!(read_back(run.path(), feed).unwrap(), 1, "{feed}");
+            }
+        }
+
+        #[test]
+        fn second_ctrl_c_kills_a_blocked_recorder() {
+            let mut run = Run::start("stuck");
+            run.await_file("ready-coinbase");
+            run.await_file("ready-kraken");
+            run.interrupt();
+            run.await_file("saw-stop");
+            assert!(run.child.try_wait().unwrap().is_none());
+            run.interrupt();
+            assert_eq!(run.exit().signal(), Some(libc::SIGINT));
+            assert!(read_back(run.path(), "kraken").is_err());
+        }
+
+        #[test]
+        fn a_failed_or_panicked_feed_stops_its_peers_and_is_reported() {
+            for case in ["error", "panic"] {
+                let mut run = Run::start(case);
+                assert!(run.exit().success(), "{case}");
+                run.await_file("returned");
+            }
         }
     }
 }
