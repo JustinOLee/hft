@@ -122,9 +122,10 @@ impl Source {
             }
             if let Some(reason) = tail { return self.incomplete(reason); }
             // Reading past the marker also checks the gzip trailer.
-            return match self.reader.fill_buf() {
-                Ok([]) => Ok(None), // metadata must never trigger a decision
-                Ok(_) => Err("trailing bytes after feed_end".into()),
+            // `map` drops the borrow of the buffer before we need `self` again.
+            return match self.reader.fill_buf().map(<[u8]>::is_empty) {
+                Ok(true) => Ok(None), // metadata must never trigger a decision
+                Ok(false) => Err("trailing bytes after feed_end".into()),
                 Err(e) if self.truncated_gzip(&e) => self.incomplete("truncated gzip"),
                 Err(e) => Err(e.into()),
             };
@@ -205,5 +206,58 @@ mod tests {
         std::fs::write(path, &bytes[..bytes.len()-4]).unwrap();
         assert!(consume(path).is_err());
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// Cut a recording at every byte offset, as an interrupted write could.
+    /// Recovery must fail only when no complete record survives.
+    #[test]
+    fn every_truncation_offset_yields_only_complete_records() {
+        for gzip in [false, true] {
+            for sequenced in [false, true] {
+                let name = format!("hft-offsets-{gzip}-{sequenced}-{}.log", std::process::id());
+                let file = std::env::temp_dir().join(if gzip { name + ".gz" } else { name });
+                let path = file.to_str().unwrap();
+                let mut log = if sequenced { EventLog::create_lab(path) } else { EventLog::create(path) }.unwrap();
+                // Escapes and multi-byte characters give the cut somewhere awkward to land.
+                for data in [json!("plain"), json!("quote \" and é€"), json!({"a":[true, null, -1.5e-7]})] {
+                    log.write(0, "timer", data).unwrap();
+                }
+                if sequenced {
+                    log.finish_lab().unwrap();
+                } else {
+                    drop(log); // a legacy gzip file still gets its trailer on drop
+                }
+                let bytes = std::fs::read(path).unwrap();
+                let mut most = 0;
+                for len in 0..=bytes.len() {
+                    std::fs::write(path, &bytes[..len]).unwrap();
+                    let mut source = Source::open(path).unwrap();
+                    source.allow_incomplete();
+                    let result = loop {
+                        match source.next() {
+                            Ok(Some(_)) => {}
+                            other => break other.map(|_| ()),
+                        }
+                    };
+                    let c = &source.coverage;
+                    assert_eq!(result.is_ok(), c.events > 0, "{path} at {len}: {result:?}");
+                    assert!(c.events >= most, "{path} at {len}");
+                    most = c.events;
+                    if !gzip {
+                        // The third record is followed by feed_end when sequenced.
+                        let lines = bytes[..len].iter().filter(|&&b| b == b'\n').count() as u64;
+                        assert_eq!(c.events, lines.min(3), "{path} at {len}");
+                    }
+                    let clean = len == bytes.len()
+                        || (!gzip && !sequenced && len > 0 && bytes[len - 1] == b'\n');
+                    if c.events > 0 {
+                        assert_eq!(c.incomplete_reason.is_none(), clean, "{path} at {len}");
+                    }
+                    assert_eq!(consume(path).is_ok(), clean, "strict {path} at {len}");
+                }
+                assert_eq!(most, 3);
+                std::fs::remove_file(path).unwrap();
+            }
+        }
     }
 }

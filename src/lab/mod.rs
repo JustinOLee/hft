@@ -3,6 +3,10 @@
 //!   hft lab record [--minutes N] [--feeds a,b] [DIR]   save live public data
 //!   hft lab backtest [-v] [--allow-incomplete] DIR CONFIG...     run each config over DIR
 //!   hft lab export [--allow-incomplete] DIR CONFIG > out.csv     one CSV row per evaluation
+//!   hft lab audit [--allow-incomplete] DIR CONFIG   JSON manifest of inputs and exclusions
+//!
+//! These three refuse a cut-off recording. `--allow-incomplete` replays its
+//! complete records, stops every feed at that point, and says so.
 //!
 //! The pieces, in the order data flows through them:
 //!
