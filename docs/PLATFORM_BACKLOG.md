@@ -85,7 +85,7 @@ execution and move ahead of other work if live trading becomes the objective.
 
 Sizes are relative, not calendar promises: S = contained change; M = several
 modules with fixtures; L = integration milestone to break down after design.
-All items below are open. Dependencies indicate prerequisites for completion;
+Individual sections record progress. Dependencies indicate prerequisites for completion;
 independent investigation and fixture preparation can start sooner.
 
 ## E-01 — Kalshi settlement-index feed
@@ -106,13 +106,8 @@ reliability work, including reanalysis of s3 after the spot freshness change.
 
 ### P-01 — Per-source freshness and book validity (M)
 
-Progress 2026-12-04: per-exchange spot freshness fixed with a regression test
-(branch `claude/review-fixes`). Book validity across disconnects and
-pongs-versus-prices remain open.
-
-Evidence: both spot handlers call `on_spot_change`, which refreshes a shared
-timestamp even when the selected price came from the other feed. Lab disconnect
-events do not invalidate books. The watchdog accepts pongs as connection life.
+[P-01 implementation and checks](tickets/P-01-validity.md) on the platform
+branch. P-02 covers malformed messages and invalid parameter values.
 
 Work: track valid price timestamps separately; require all configured mean
 constituents unless an explicit degradation policy says otherwise. Track book
@@ -123,7 +118,7 @@ price changes with connection loss. Apply eligibility at decision and fill time.
 Done: deterministic fixtures cover silent A/active B, fresh controls, pongs
 without prices, disconnect, delta before snapshot, and recovery. Invalid inputs
 cannot produce eligible decisions or fills. Reports expose exclusions and reasons.
-Dependencies: none. **First implementation candidate.**
+Dependencies: none.
 
 ### P-02 — Validate configuration and fail observably (S)
 
@@ -355,8 +350,10 @@ P-08. This backlog does not itself initiate a funded trial.
 
 ## Execution order and release checkpoints
 
-1. **E-01a follow-up** Record BRTI and the matching book, then assess coverage
-   and timing before expanding the study. Binary work remains deferred.
+1. **E-01a follow-up** Pilot assessed. Offline correction at `f12ca6c`
+   verified by QR-001. Original data deleted. PE-REQ-001 in Quant's
+   `138292c:quant/tickets/QR-001.md` describes historical coverage and
+   recovery requirements for planning only. No new collection scheduled.
 2. **First reliability slice:** P-01 plus targeted regression fixtures, then P-02. Add the
    minimal offline demo scaffolding from P-07 alongside these. This addresses
    a known correctness path and gives a visible, teachable result quickly.

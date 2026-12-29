@@ -6,7 +6,7 @@
 //! every time, and two configs can be compared fairly on identical data.
 //!
 //! For each event:
-//!   1. fill any orders whose pretend delay (latency_ms) is over, using the
+//!   1. invalidate disconnected sources, then fill any orders whose pretend delay (latency_ms) is over, using the
 //!      book as it is right now, before this event changes it
 //!   2. apply the event: spot price, order book, new market, or resolution
 //!   3. once per `eval_ms`, ask the strategy what it wants
@@ -88,6 +88,10 @@ impl Window {
         }
     }
 
+    fn ready(&self) -> bool {
+        self.up.initialized && self.down.initialized
+    }
+
     fn book(&self, o: Outcome) -> &PmBook {
         match o {
             Outcome::Up => &self.up,
@@ -118,7 +122,17 @@ struct Resting {
     checked: bool,
 }
 
+#[derive(Default, Debug)]
+pub struct Exclusions {
+    pub missing_spot: u64,
+    pub stale_spot: u64,
+    pub missing_book: u64,
+    pub ignored_deltas: u64,
+    pub dropped_orders: u64,
+}
+
 pub struct Sim {
+    exclusions: Exclusions,
     cfg: Config,
     strat: Box<dyn Strategy>,
     now: u64,
@@ -167,6 +181,7 @@ impl Sim {
             other => return Err(format!("unknown spot_source {other:?} (coinbase, kraken, mean)").into()),
         };
         Ok(Sim {
+            exclusions: Exclusions::default(),
             strat: strategy::build(&cfg)?,
             vol: Vol::new(cfg.vol_prior, cfg.vol_halflife_s),
             paper: Paper::new(cfg.budget, cfg.fee_rate),
@@ -207,6 +222,16 @@ impl Sim {
     /// hands it to many simulators.
     pub fn update_parsed(&mut self, ev: &Event, msg: Option<&Value>) {
         self.now = ev.ts;
+        // A connection boundary wins ties with simulated arrivals. An
+        // interrupted order cannot resume with the next session's depth.
+        if matches!(ev.kind, Kind::TcpClose(_) | Kind::WsClose | Kind::TcpConnect | Kind::TcpOpen)
+            || matches!(&ev.kind, Kind::Other(k, _) if k == "feed_error" || k == "ws_open")
+        {
+            self.invalidate(ev.conn);
+        }
+        if !self.fresh_spot() {
+            self.discard_orders();
+        }
         self.fill_due_orders();
         let now = self.now;
         let windows = &self.windows;
@@ -230,6 +255,36 @@ impl Sim {
             let step = self.cfg.eval_ms * 1_000_000;
             self.next_eval = (self.now / step + 1) * step;
         }
+    }
+
+    fn discard_orders(&mut self) {
+        self.exclusions.dropped_orders += (self.pending.len() + self.resting.len()) as u64;
+        self.pending.clear();
+        self.resting.clear();
+    }
+
+    fn invalidate(&mut self, conn: u64) {
+        // Older feed_error records have conn=0 and cannot identify a source.
+        if conn == 0 || conn == POLY_WS_CONN {
+            for w in self.windows.values_mut() {
+                w.up = PmBook::default();
+                w.down = PmBook::default();
+            }
+            self.discard_orders();
+        }
+        if conn == 0 || conn == COINBASE_CONN {
+            self.coinbase_mid = None;
+            if self.spot_source != SpotSource::Kraken { self.spot = None; }
+        }
+        if conn == 0 || conn == KRAKEN_CONN {
+            self.kraken_mid = None;
+            if self.spot_source != SpotSource::Coinbase { self.spot = None; }
+        }
+    }
+
+    fn fresh_spot(&self) -> bool {
+        self.spot.is_some() && self.now.checked_sub(self.spot_ts)
+            .is_some_and(|age| age <= self.cfg.max_spot_age_ms * 1_000_000)
     }
 
     fn on_coinbase(&mut self, v: &Value) {
@@ -270,6 +325,8 @@ impl Sim {
         };
         self.spot = Some(mid);
         self.spot_ts = ts;
+        // A stale constituent must not enter the reference or volatility history.
+        if !self.fresh_spot() { return; }
         let sec = self.now / NS;
         self.vol.sample(sec, mid);
         match self.seconds.back_mut() {
@@ -318,7 +375,11 @@ impl Sim {
                 Some("price_change") => {
                     for c in m["price_changes"].as_array().into_iter().flatten() {
                         if let Some(book) = self.book_mut(c["asset_id"].as_str()) {
-                            book.apply_change(c);
+                            if book.initialized {
+                                book.apply_change(c);
+                            } else {
+                                self.exclusions.ignored_deltas += 1;
+                            }
                         }
                     }
                 }
@@ -340,6 +401,7 @@ impl Sim {
     ///   - a taker BUYING Down at 1 - P or above.
     fn on_trade(&mut self, m: &Value) {
         let Some(&(window, traded)) = m["asset_id"].as_str().and_then(|a| self.tokens.get(a)) else { return };
+        if !self.windows[&window].ready() { return; }
         let num = |k: &str| m[k].as_str().and_then(|s| s.parse::<f64>().ok());
         let (Some(price), Some(mut size)) = (num("price"), num("size")) else { return };
         let side = m["side"].as_str().unwrap_or("");
@@ -373,6 +435,7 @@ impl Sim {
                 continue;
             }
             let Some(w) = self.windows.get(&r.window) else { continue };
+            if !w.ready() { continue; }
             let book = w.book(r.outcome);
             let crossing: f64 = book.asks.range(..=to_ticks(r.price)).map(|(_, s)| s).sum();
             if !r.checked {
@@ -427,34 +490,33 @@ impl Sim {
         (w.start, w.end, w.up_token, w.down_token) = (start, end, up, down);
     }
 
-    /// The window in progress right now, if we know its reference price.
+    /// The configured window in progress, including periods without inputs.
     fn active_window(&self) -> Option<&Window> {
         let sec = self.now / NS;
         let (first, last) = (self.cfg.first_window, self.cfg.last_window);
         self.windows.values().find(|w| {
             w.start <= sec
                 && sec < w.end
-                && w.reference(self.avg_rule).is_some()
                 && w.start >= first
                 && (last == 0 || w.start <= last)
         })
     }
 
     fn evaluate(&mut self) {
-        let Some(spot) = self.spot else { return };
-        // Stale-data guard: if the BTC price has stopped updating, the feed
-        // may be dead (it happened, see feeds.rs Watchdog). Trading on a
-        // frozen price is how bots lose money fast, so sit out, and cancel
-        // resting orders.
-        if self.now.saturating_sub(self.spot_ts) > self.cfg.max_spot_age_ms * 1_000_000 {
-            let due = self.now + self.cfg.latency_ms * 1_000_000;
-            for r in self.resting.iter_mut() {
-                r.dead_from = r.dead_from.min(due);
-            }
+        let Some(w) = self.active_window() else { return };
+        let Some(spot) = self.spot else {
+            self.exclusions.missing_spot += 1;
+            return;
+        };
+        if !self.fresh_spot() {
+            self.exclusions.stale_spot += 1;
             return;
         }
-        let Some(w) = self.active_window() else { return };
-        let open = w.reference(self.avg_rule).expect("active windows have a reference");
+        if !w.ready() {
+            self.exclusions.missing_book += 1;
+            return;
+        }
+        let Some(open) = w.reference(self.avg_rule) else { return };
         let seconds_left = (w.end * NS).saturating_sub(self.now) as f64 / NS as f64;
         let sigma = self.vol.sigma();
         let p_up = if self.avg_rule {
@@ -536,7 +598,7 @@ impl Sim {
         let n = self.pending.iter().take_while(|p| p.due <= self.now).count();
         for p in self.pending.drain(..n).collect::<Vec<_>>() {
             let Some(w) = self.windows.get(&p.window) else { continue };
-            if self.now >= w.end * NS {
+            if !w.ready() || self.now >= w.end * NS {
                 continue; // too late: the window closed while the order was "in flight"
             }
             let i = &p.intent;
@@ -550,7 +612,7 @@ impl Sim {
 
     /// End of data: settle every window we can and score the forecasts.
     pub fn finish(mut self) -> Report {
-        let mut r = Report { name: self.cfg.name.clone(), start_cash: self.cfg.budget, ..Report::default() };
+        let mut r = Report { exclusions: self.exclusions, name: self.cfg.name.clone(), start_cash: self.cfg.budget, ..Report::default() };
         let (mut model_sq, mut market_sq) = (0.0, 0.0);
         for (&start, w) in self.windows.iter_mut() {
             let Some((up_won, official)) = w.result(self.avg_rule) else { continue };
@@ -620,6 +682,7 @@ fn average(seconds: &VecDeque<(u64, f64)>, from: u64, to: u64, min: usize) -> Op
 /// What a backtest found.
 #[derive(Default, Debug)]
 pub struct Report {
+    pub exclusions: Exclusions,
     pub name: String,
     pub start_cash: f64,
     /// Cash at the end. Shares in unsettled windows count as zero.
@@ -664,7 +727,9 @@ impl Report {
             self.brier_model,
             self.brier_market,
             self.forecasts
-        )
+        ) + &format!("  excluded(missing_spot={},stale_spot={},missing_book={}) ignored_deltas={} dropped_orders={}",
+            self.exclusions.missing_spot, self.exclusions.stale_spot, self.exclusions.missing_book,
+            self.exclusions.ignored_deltas, self.exclusions.dropped_orders)
     }
 }
 
@@ -820,6 +885,84 @@ mod tests {
         assert_eq!(two_feed_run("mean", true, false).fills, 0);
         // A Kraken-priced strategy doesn't care that Coinbase died.
         assert!(two_feed_run("kraken", false, true).fills > 0);
+    }
+
+    fn opening(strategy: &str) -> Sim {
+        let mut sim = Sim::new(Config { strategy: strategy.into(), ..Config::default() }).unwrap();
+        for e in session().iter().take_while(|e| e.ts < 1001 * NS) {
+            sim.update(e);
+        }
+        sim
+    }
+
+    #[test]
+    fn disconnect_beats_arrival_and_recovery_needs_both_snapshots() {
+        for boundary in [
+            Kind::TcpClose("window rollover".into()), Kind::WsClose,
+            Kind::Other("ws_open".into(), json!(101)),
+            Kind::Other("feed_error".into(), json!("timeout")),
+        ] {
+            let mut sim = opening("always_up");
+            assert_eq!(sim.pending.len(), 1);
+            sim.update(&ev(1000.6, POLY_WS_CONN, boundary));
+            assert_eq!(sim.exclusions.dropped_orders, 1);
+            assert!(sim.paper.fills.is_empty());
+            let delta = json!({"event_type":"price_change","price_changes":[
+                {"asset_id":"U","side":"SELL","price":"0.1","size":"10"}]});
+            sim.update(&ev(1001.0, POLY_WS_CONN, Kind::WsIn(delta.to_string())));
+            assert_eq!(sim.exclusions.ignored_deltas, 1);
+            assert!(sim.windows[&1000].up.asks.is_empty());
+            let snapshot = |sec, id| ev(sec, POLY_WS_CONN, Kind::WsIn(json!({
+                "event_type":"book", "asset_id":id, "bids":[],
+                "asks":[{"price":"0.50","size":"10"}]
+            }).to_string()));
+            sim.update(&snapshot(1002.0, "U"));
+            assert!(sim.pending.is_empty());
+            assert_eq!(sim.exclusions.missing_book, 2);
+            sim.update(&snapshot(1003.0, "D"));
+            sim.update(&ev(1003.2, POLY_WS_CONN, Kind::WsIn("PONG".into())));
+            assert_eq!(sim.paper.fills.len(), 1);
+            assert_eq!(sim.paper.fills[0].avg_price, 0.5);
+        }
+    }
+
+    #[test]
+    fn pongs_do_not_refresh_spot_or_invalidate_quiet_books() {
+        let mut sim = opening("always_up");
+        sim.update(&ev(1006.0, COINBASE_CONN, Kind::Other("pong".into(), Value::Null)));
+        assert_eq!(sim.exclusions.stale_spot, 1);
+        assert_eq!(sim.exclusions.dropped_orders, 1);
+        assert!(sim.paper.fills.is_empty());
+        sim.update(&ticker(1007.0, 70_000.0));
+        sim.update(&ev(1007.2, POLY_WS_CONN, Kind::WsIn("PONG".into())));
+        assert_eq!(sim.paper.fills.len(), 1);
+    }
+
+    #[test]
+    fn maker_orders_cannot_survive_a_data_gap() {
+        for conn in [COINBASE_CONN, POLY_WS_CONN, 0] {
+            let mut sim = opening("fair_value_maker");
+            assert!(!sim.resting.is_empty());
+            sim.update(&ev(1000.7, conn, Kind::Other("feed_error".into(), Value::Null)));
+            assert!(sim.resting.is_empty());
+            let trade = json!({"event_type":"last_trade_price","asset_id":"U",
+                               "price":"0.38","size":"5","side":"SELL"});
+            sim.update(&ev(1000.8, POLY_WS_CONN, Kind::WsIn(trade.to_string())));
+            assert!(sim.paper.fills.is_empty());
+        }
+    }
+
+    #[test]
+    fn stale_mean_cannot_seed_reference() {
+        let mut sim = Sim::new(Config { spot_source: "mean".into(), ..Config::default() }).unwrap();
+        sim.update(&kraken(990.0, 70_000.0));
+        sim.update(&ticker(1000.0, 70_010.0));
+        assert!(sim.seconds.is_empty());
+        sim.update(&kraken(1000.1, 70_012.0));
+        assert_eq!(sim.seconds.back(), Some(&(1000, 70_011.0)));
+        sim.update(&ev(1000.2, KRAKEN_CONN, Kind::WsClose));
+        sim.update(&ticker(1000.3, 70_100.0));
+        assert!(!sim.fresh_spot());
     }
 
     #[test]

@@ -70,11 +70,11 @@ pub fn record(dir: &str, minutes: Option<u64>, feeds: &[String]) -> Result<(), E
         let mut log = EventLog::create(&format!("{dir}/{feed}.log.gz"))?;
         let name = feed.clone();
         threads.push(match feed.as_str() {
-            "coinbase" => thread::spawn(move || keep_running(&name, &mut log, deadline, coinbase_once)),
-            "kraken" => thread::spawn(move || keep_running(&name, &mut log, deadline, kraken_once)),
+            "coinbase" => thread::spawn(move || keep_running(COINBASE_CONN, &name, &mut log, deadline, coinbase_once)),
+            "kraken" => thread::spawn(move || keep_running(KRAKEN_CONN, &name, &mut log, deadline, kraken_once)),
             "polymarket" => thread::spawn(move || {
                 let mut pm = Polymarket::new();
-                keep_running(&name, &mut log, deadline, |log, d| pm.run_once(log, d));
+                keep_running(POLY_WS_CONN, &name, &mut log, deadline, |log, d| pm.run_once(log, d));
                 pm.final_resolutions(&mut log);
             }),
             other => return Err(format!("unknown feed {other:?} (known: {ALL_FEEDS:?})").into()),
@@ -95,6 +95,7 @@ fn past(deadline: Option<Instant>) -> bool {
 /// stopped on purpose, Err when something broke; then wait and reconnect,
 /// waiting longer each time it breaks in a row (exponential backoff).
 fn keep_running(
+    conn: u64,
     name: &str,
     log: &mut EventLog,
     deadline: Option<Instant>,
@@ -106,7 +107,7 @@ fn keep_running(
             Ok(()) => backoff = Duration::from_secs(1),
             Err(e) => {
                 eprintln!("{name}: {e}; retrying in {backoff:?}");
-                let _ = log.write(0, "feed_error", json!(e.to_string()));
+                let _ = log.write(conn, "feed_error", json!(e.to_string()));
                 thread::sleep(backoff);
                 backoff = (backoff * 2).min(Duration::from_secs(30));
             }
