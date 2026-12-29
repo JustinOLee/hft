@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 pub struct EventLog {
     sink: Sink,
     lab_seq: Option<u64>,
+    lab_failed: bool,
 }
 
 enum Sink {
@@ -33,8 +34,8 @@ enum Sink {
     Gz { enc: GzEncoder<File>, last_flush: u64 },
 }
 
-/// Push compressed data to disk at least this often, so a crash or Ctrl-C
-/// loses at most about this much of a recording.
+/// Periodically make compressed data readable while recording. A crash
+/// can still leave the final sequence marker or gzip trailer missing.
 const GZ_FLUSH_NS: u64 = 1_000_000_000;
 
 impl EventLog {
@@ -47,7 +48,7 @@ impl EventLog {
         } else {
             Sink::Plain(file)
         };
-        Ok(EventLog { sink, lab_seq: None })
+        Ok(EventLog { sink, lab_seq: None, lab_failed: false })
     }
 
     /// Only lab feed files opt into sequencing. Core and BRTI logs stay unchanged.
@@ -57,7 +58,16 @@ impl EventLog {
         Ok(log)
     }
 
+    /// A network failure is retryable. A partial log write can leave a
+    /// sequence gap or a broken compressor, even if the next write succeeds.
+    pub fn lab_failed(&self) -> bool {
+        self.lab_failed
+    }
+
     pub fn finish_lab(mut self) -> io::Result<()> {
+        if self.lab_seq == Some(0) {
+            return Err(io::Error::other("empty feed, no events recorded"));
+        }
         self.write(0, "feed_end", Value::Null)?;
         if let Sink::Gz { enc, .. } = self.sink {
             enc.finish()?;
@@ -69,6 +79,15 @@ impl EventLog {
     /// is a single `write` syscall: the line is in the OS's hands by the time
     /// this returns, and another thread tailing the file can see it at once.
     pub fn write(&mut self, conn: u64, kind: &str, data: Value) -> io::Result<()> {
+        if self.lab_failed {
+            return Err(io::Error::other("previous lab log write failed"));
+        }
+        let result = self.write_event(conn, kind, data);
+        self.lab_failed = self.lab_seq.is_some() && result.is_err();
+        result
+    }
+
+    fn write_event(&mut self, conn: u64, kind: &str, data: Value) -> io::Result<()> {
         let ts = now_nanos();
         let mut event = json!({
             "ts": ts,
