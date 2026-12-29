@@ -84,3 +84,50 @@ A completed file alone does not establish coverage of the final minute.
   A lag study needs many independent markets, changes in conditional forecasts,
   a same-market baseline, and separate pre/post tick response measurements.
   This pilot does not measure executable profit.
+
+## Pilot results for the 2026-12-23 19:15 UTC close
+
+Recorded KXBTC15M-26DEC231415-15 for 640 requested seconds on Darwin arm64,
+Rust 1.100.0 debug, Python 3.11.0. Capture started with local changes on
+979ed88 before the recorder and analysis commit 8e6bc12. Review at 98f8305.
+The short smoke run passed replay. The full run retained brti.log and aligned.csv,
+but the raw book.log was absent at final review. Book sequence integrity and
+quote reconstruction for that run cannot be independently rechecked here.
+
+All 639 live BRTI observations passed sequence and one-second spacing checks.
+After the hour completed, 639/639 prices matched REST history at the identical
+millisecond timestamp. Shifting one second in either direction matched only
+3/639. This contradicts the tentative historical label-shift explanation in
+[E-01a](E-01a-results.md) for this market.
+
+| Interval in ms | Median | p95 |
+| --- | ---: | ---: |
+| Source timestamp to Kalshi receipt | 65 | 116 |
+| Kalshi receipt to send timestamp | 4 | 7 |
+| Local log time minus send timestamp | -80.413 | 133.577 |
+
+The negative local median prevents inference of one-way network delay.
+The final market GET reported expiration 46961.54 against strike 46869.41.
+At close, avg_60s_data was 46961.54083333. The 60 whole seconds including
+the start and excluding the close reproduce that result. The final running
+field was 46961.79350000. All 60 running values matched the alternative
+start-exclusive, close-inclusive calculation within 1e-8. Use the trailing
+window for further validation. Reconstruct the partial sum from available
+ticks and never import a future close tick into a prediction.
+
+The aligned CSV had a YES bid and no YES ask in all 60 final-minute samples.
+Zero of 58 pairs qualified. Price response remains unresolved. Sample multiple
+closes including near-strike markets, retain compressed books and record
+clock offsets before drawing latency conclusions.
+
+Separate historical validation covered the 06 and 18 UTC hours on December
+20–23, 2026. All 32 expiration values matched to cents, with 28,800 whole
+seconds and zero partial windows. The live market adds a separate observation.
+
+Reproduce with the commands above using close_ms 1798053300000, strike
+46869.41 and the completed 19 UTC history hour. Compare each nested source
+time and decimal value to the history entry with the same time. The local
+input fingerprint is SHA-256 of concatenated files in filename order
+(aligned.csv, brti.log, eight history*.json, live-hour-final.json, settled.json)
+`a591c09dc593f5ab073373a08ddfb8ba7837d58ae86663fddf47e6eb4116a4a4`.
+Keep the 19 UTC response separate from the eight historical sample files.

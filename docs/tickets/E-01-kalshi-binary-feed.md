@@ -1,7 +1,7 @@
 # E-01: Kalshi binary feed: settlement-index data first, decode cost second
 
 Created: 2026-12-04. Revised: 2026-12-04 after code review (see "Reframing").
-Status: E-01a historical check complete, live follow-up underway. E-01b–d deferred.
+Status: E-01a historical check complete, live pilot analyzed, price response unresolved. E-01b–d deferred.
 Owner/integrator: platform engineering manager in the coordinating chat.
 Priority: next platform investigation. Size: M, staged below.
 
@@ -182,3 +182,8 @@ evidence to replace the production path.
   `8e6bc12`. Capture the JSON feed alongside one KXBTC15M order book, validate
   sequences, separate clock domains and compare the running average with
   settlement. Excludes order routing, binary work and profitability claims.
+
+- [Pilot results](../../experiments/kalshi-binary-feed/BRTI.md#pilot-results-for-the-2026-12-23-1915-utc-close)
+  support using same-time BRTI observations and testing the trailing average.
+  No two-sided final-minute observations qualified. Retain compressed raw books
+  for the next multi-close study. E-01b–d remain deferred.

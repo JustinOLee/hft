@@ -93,7 +93,7 @@ independent investigation and fixture preparation can start sooner.
 [Discovery brief](../discovery/handoffs/kalshi-binary-feed/brief.md) and
 [platform ticket](tickets/E-01-kalshi-binary-feed.md). The [initial investigation](../experiments/kalshi-binary-feed/E-01a-results.md)
 found JSON access to BRTI and reproduced seven settlements using history.
-The read-only follow-up tests live delivery and alignment with the order book.
+The live pilot matched 639/639 index ticks to history. Its final-minute book was one-sided, leaving price response unresolved.
 No paper execution or binary codec is required. Keep E-01b–d optional.
 
 Next research questions include whether price responses persist across independent
