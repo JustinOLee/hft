@@ -21,6 +21,12 @@ Direct user instructions take precedence over this file. Follow any more local
 
 ## Start from an assignment
 
+Managers default to assigning implementation to specialized agents through
+[written tickets](docs/TICKET_TEMPLATE.md). Choose the specialist for the
+work and keep architecture, review, and integration with the manager. Split
+independent assignments where useful. Sequence changes that share a contract.
+This default does not authorize workers to delegate their own assignments.
+
 Before editing, establish:
 
 - Ticket ID and stage, objective, acceptance criteria, and exclusions.
@@ -40,6 +46,7 @@ the coordinator. Continue independent read-only investigation where useful.
 
 ## Repository map
 
+- `quant/`: Quantitative Research records and reference calculations where present.
 - `docs/PLATFORM_BACKLOG.md`: priorities, capability inventory, and dependencies.
 - `docs/tickets/`: bounded assignments and stage-specific completion criteria.
 - `src/main.rs`, `src/sm.rs`, `src/reactor.rs`: core CLI, state, and networking.

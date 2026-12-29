@@ -17,6 +17,21 @@ Quantitative Research can originate studies. Discovery can send a concrete
 engineering need directly to Platform. For learning material that needs no
 follow-up, Discovery can retain the source and explain why it was useful.
 
+## How managers assign implementation
+
+The default across departments is a [detailed ticket](TICKET_TEMPLATE.md)
+assigned to a specialized agent. Managers choose the scope, agree on shared
+interfaces, and retain responsibility for review and integration. A single
+specialist can own a whole change. Parallelize when workers have separate
+ownership and can verify their results independently. For consequential
+changes, assign a separate reviewer to challenge assumptions and reproduce
+the most important acceptance checks.
+
+The manager gives the worker a short launch message with the exact checkout,
+base revision, ticket location and stage. Keep durable decisions in the
+ticket so the worker can start from a fresh conversation. Update the ticket
+if scope changes and notify affected workers.
+
 ## When a study needs engineering work
 
 1. **Discovery** records the source and the question in the brief. The receiving
