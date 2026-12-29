@@ -264,10 +264,12 @@ dependencies = [
  "base64",
  "ed25519-dalek",
  "flate2",
+ "libc",
  "mio",
  "rustls",
  "serde",
  "serde_json",
+ "sha2",
  "tungstenite",
  "webpki-roots",
 ]

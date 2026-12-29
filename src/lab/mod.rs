@@ -1,8 +1,12 @@
 //! The lab: a playground for prediction ideas. Real data, paper money.
 //!
 //!   hft lab record [--minutes N] [--feeds a,b] [DIR]   save live public data
-//!   hft lab backtest [-v] DIR CONFIG...     run each config over DIR
-//!   hft lab export DIR CONFIG > out.csv     one CSV row per evaluation
+//!   hft lab backtest [-v] [--allow-incomplete] DIR CONFIG...     run each config over DIR
+//!   hft lab export [--allow-incomplete] DIR CONFIG > out.csv     one CSV row per evaluation
+//!   hft lab audit [--allow-incomplete] DIR CONFIG   JSON manifest of inputs and exclusions
+//!
+//! These three refuse a cut-off recording. `--allow-incomplete` replays its
+//! complete records, stops every feed at that point, and says so.
 //!
 //! The pieces, in the order data flows through them:
 //!
@@ -27,12 +31,15 @@ pub mod pmbook;
 pub mod sim;
 pub mod strategy;
 pub mod vol;
+mod validate;
+mod source;
+mod audit;
 
 use crate::eventlog::now_nanos;
 use crate::queue::EventReader;
 use crate::Error;
 
-const USAGE: &str = "usage: hft lab record [--minutes N] [--feeds coinbase,kraken,polymarket] [DIR]\n       hft lab backtest [-v] DIR CONFIG.json...\n       hft lab export DIR CONFIG.json > out.csv";
+const USAGE: &str = "usage: hft lab record [--minutes N] [--feeds coinbase,kraken,polymarket] [DIR]\n       hft lab backtest [-v] [--allow-incomplete] DIR CONFIG.json...\n       hft lab export [--allow-incomplete] DIR CONFIG.json > out.csv\n       hft lab audit [--allow-incomplete] DIR CONFIG.json";
 
 pub fn cli(args: &[String]) -> Result<(), Error> {
     match args.first().map(String::as_str) {
@@ -40,37 +47,54 @@ pub fn cli(args: &[String]) -> Result<(), Error> {
             let mut minutes = None;
             let mut dir = None;
             let mut list: Vec<String> = feeds::ALL_FEEDS.iter().map(|s| s.to_string()).collect();
+            let mut seen_feeds = false;
             let mut it = args[1..].iter();
             while let Some(a) = it.next() {
                 match a.as_str() {
-                    "--minutes" => minutes = Some(it.next().ok_or(USAGE)?.parse()?),
-                    "--feeds" => list = it.next().ok_or(USAGE)?.split(',').map(String::from).collect(),
-                    d => dir = Some(d.to_string()),
+                    "--minutes" if minutes.is_none() => minutes = Some(it.next().ok_or(USAGE)?.parse()?),
+                    "--feeds" if !seen_feeds => {
+                        seen_feeds = true;
+                        list = it.next().ok_or(USAGE)?.split(',').map(String::from).collect();
+                    }
+                    d if !d.starts_with('-') && dir.is_none() => dir = Some(d.to_string()),
+                    _ => return Err(USAGE.into()),
                 }
             }
             let dir = dir.unwrap_or_else(|| format!("data/{}", now_nanos() / 1_000_000_000));
             feeds::record(&dir, minutes, &list)
         }
-        Some("backtest") => {
-            let verbose = args.iter().any(|a| a == "-v");
-            let rest: Vec<&String> = args[1..].iter().filter(|a| *a != "-v").collect();
-            let (dir, configs) = rest.split_first().ok_or(USAGE)?;
-            if configs.is_empty() {
-                return Err(USAGE.into());
+        Some(mode @ ("backtest" | "audit" | "export")) => {
+            let mut verbose = false;
+            let mut allow_incomplete = false;
+            let mut rest = Vec::new();
+            for arg in &args[1..] {
+                match arg.as_str() {
+                    "-v" if mode == "backtest" => verbose = true,
+                    "--allow-incomplete" if !allow_incomplete => allow_incomplete = true,
+                    a if !a.starts_with('-') => rest.push(arg),
+                    _ => return Err(USAGE.into()),
+                }
             }
-            backtest(dir, configs, verbose)
-        }
-        Some("export") => {
-            let [_, dir, cfg] = args else { return Err(USAGE.into()) };
+            let [dir, configs @ ..] = rest.as_slice() else { return Err(USAGE.into()) };
+            if configs.is_empty() { return Err(USAGE.into()); }
+            if mode == "backtest" {
+                return backtest(dir, configs, verbose, allow_incomplete);
+            }
+            let [cfg] = configs else { return Err(USAGE.into()) };
+            if mode == "audit" {
+                return audit::run(dir, resolved(cfg)?, allow_incomplete);
+            }
             // Every evaluation becomes a row; the strategy still runs (its
             // holdings show in nothing here, but config levers apply).
-            let mut sim = sim::Sim::new(config::Config::load(cfg)?)?;
+            let mut cfg = config::Config::load(cfg)?;
+            cfg.verbose = false; // stdout is reserved for CSV
+            let mut sim = sim::Sim::new(cfg)?;
             sim.export_to(Box::new(std::io::BufWriter::new(std::io::stdout())))?;
-            let mut events = merge::MergedReader::open_dir(dir)?;
+            let mut events = merge::MergedReader::open_dir(dir, allow_incomplete)?;
             while let Some(ev) = events.next_event()? {
-                sim.update(&ev);
+                sim.update(&ev)?;
             }
-            let r = sim.finish();
+            let r = sim.finish()?;
             eprintln!("exported; {} windows with results", r.windows);
             Ok(())
         }
@@ -78,33 +102,42 @@ pub fn cli(args: &[String]) -> Result<(), Error> {
     }
 }
 
-fn backtest(dir: &str, configs: &[&String], verbose: bool) -> Result<(), Error> {
+fn resolved(path: &str) -> Result<config::Config, Error> {
+    let mut cfg = config::Config::load(path)?;
+    // Command-line overrides, for train/test splits without editing files.
+    if let Ok(v) = std::env::var("LAB_FIRST_WINDOW") {
+        cfg.first_window = v.parse()?;
+    }
+    if let Ok(v) = std::env::var("LAB_LAST_WINDOW") {
+        cfg.last_window = v.parse()?;
+    }
+    cfg.validate()?;
+    Ok(cfg)
+}
+
+fn backtest(dir: &str, configs: &[&String], verbose: bool, allow_incomplete: bool) -> Result<(), Error> {
     let mut sims = Vec::new();
     for path in configs {
-        let mut cfg = config::Config::load(path)?;
+        let mut cfg = resolved(path)?;
         cfg.verbose |= verbose;
-        // Command-line overrides, for train/test splits without editing files.
-        if let Ok(v) = std::env::var("LAB_FIRST_WINDOW") {
-            cfg.first_window = v.parse()?;
-        }
-        if let Ok(v) = std::env::var("LAB_LAST_WINDOW") {
-            cfg.last_window = v.parse()?;
-        }
         sims.push(sim::Sim::new(cfg)?);
     }
     // Read (and parse) the session ONCE, handing each event to every
     // config's simulator. Parsing is most of the work, so a sweep of 20
     // configs costs little more than one. The sims share nothing, so each
     // gets exactly the result it would get alone.
-    let mut events = merge::MergedReader::open_dir(dir)?;
+    let mut events = merge::MergedReader::open_dir(dir, allow_incomplete)?;
     while let Some(ev) = events.next_event()? {
-        let msg = sim::parse_message(&ev);
+        let msg = sim::parse_message(&ev)?;
         for sim in &mut sims {
-            sim.update_parsed(&ev, msg.as_ref());
+            sim.update_parsed(&ev, msg.as_ref())?;
         }
     }
-    let reports: Vec<sim::Report> = sims.into_iter().map(|s| s.finish()).collect();
+    let reports: Vec<sim::Report> = sims.into_iter().map(|s| s.finish()).collect::<Result<_, _>>()?;
 
+    if let Some(ns) = events.cutoff_ns {
+        println!("INCOMPLETE: replay stopped at {ns} ns");
+    }
     let r0 = &reports[0];
     println!(
         "session {dir}: {} windows with results ({} official), Coinbase proxy matched official {}/{}\n",

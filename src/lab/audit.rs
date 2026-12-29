@@ -1,0 +1,68 @@
+//! Offline audit of a closed session. Extra hashing passes stay out of backtests.
+use super::{config::Config, merge::MergedReader, sim::Sim};
+use crate::{queue::EventReader, Error};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{io::{Read, Write}, path::Path, process::Command};
+
+fn fingerprint(path: &Path) -> Result<(u64, String), Error> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut size = 0;
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 { break; }
+        hash.update(&buf[..n]);
+        size += n as u64;
+    }
+    Ok((size, hash.finalize().iter().map(|b| format!("{b:02x}")).collect()))
+}
+
+fn git(args: &[&str]) -> Option<String> {
+    let output = Command::new("git").args(args).output().ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+pub(super) fn run(dir: &str, mut cfg: Config, allow_incomplete: bool) -> Result<(), Error> {
+    cfg.verbose = false;
+    let mut sim = Sim::new(cfg.clone())?;
+    let mut events = MergedReader::open_dir(dir, allow_incomplete)?;
+    let before = events.sources.iter().map(|s| fingerprint(Path::new(&s.path)))
+        .collect::<Result<Vec<_>, _>>()?;
+    while let Some(ev) = events.next_event()? {
+        sim.update(&ev)?;
+    }
+    let report = sim.finish()?;
+    let mut files = Vec::new();
+    let mut legacy = false;
+    let mut errors = 0;
+    for (s, digest) in events.sources.iter().zip(before) {
+        if fingerprint(Path::new(&s.path))? != digest {
+            return Err(format!("{} changed during audit", s.path).into());
+        }
+        let c = &s.coverage;
+        legacy |= !c.session_header && c.schema.is_none();
+        errors += c.feed_errors;
+        files.push(json!({"coverage":c, "bytes":digest.0, "sha256":digest.1}));
+    }
+    let (_, binary) = fingerprint(&std::env::current_exe()?)?;
+    let manifest = json!({
+        "manifest_version": 1,
+        "checkout_revision": git(&["rev-parse", "HEAD"]),
+        "checkout_dirty": git(&["status", "--porcelain"]).map(|s| !s.is_empty()),
+        "binary_sha256": binary,
+        "config": cfg, "sources": files,
+        "clock": "local event time, unix ns",
+        "replay_cutoff_ns": events.cutoff_ns,
+        "integrity": if events.cutoff_ns.is_some() { "incomplete" } else if legacy { "legacy_unverified" } else { "sequenced" },
+        "feed_errors": errors, "exclusions": report.exclusions,
+        "forecasts_scored": report.forecasts, "windows_with_results": report.windows,
+        "official_results": report.official, "unsettled": report.unsettled,
+    });
+    let mut out = std::io::stdout().lock();
+    serde_json::to_writer_pretty(&mut out, &manifest)?;
+    writeln!(out)?;
+    out.flush()?;
+    Ok(())
+}

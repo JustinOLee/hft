@@ -21,6 +21,7 @@ pub fn to_price(t: Ticks) -> f64 {
 
 #[derive(Default, Debug, Clone)]
 pub struct PmBook {
+    pub initialized: bool,
     pub bids: BTreeMap<Ticks, f64>,
     pub asks: BTreeMap<Ticks, f64>,
 }
@@ -32,6 +33,7 @@ fn num(v: &Value) -> Option<f64> {
 impl PmBook {
     /// Replace everything with a "book" snapshot message.
     pub fn apply_snapshot(&mut self, msg: &Value) {
+        self.initialized = true;
         self.bids.clear();
         self.asks.clear();
         for (side, key) in [(&mut self.bids, "bids"), (&mut self.asks, "asks")] {
@@ -48,6 +50,7 @@ impl PmBook {
     /// One entry of a "price_change" message: the new TOTAL size at a price
     /// (0 = that level is gone). side BUY = bids, SELL = asks.
     pub fn apply_change(&mut self, change: &Value) {
+        if !self.initialized { return; }
         let (Some(p), Some(s)) = (num(&change["price"]), num(&change["size"])) else { return };
         let side = match change["side"].as_str() {
             Some("BUY") => &mut self.bids,
@@ -71,6 +74,12 @@ impl PmBook {
 
     pub fn best_ask_size(&self) -> f64 {
         self.asks.values().next().copied().unwrap_or(0.0)
+    }
+
+    /// Best bid at or above best ask. A real exchange would have matched
+    /// those orders, so our copy of the book is wrong.
+    pub fn is_crossed(&self) -> bool {
+        matches!((self.bids.keys().next_back(), self.asks.keys().next()), (Some(b), Some(a)) if b >= a)
     }
 
     pub fn mid(&self) -> Option<f64> {

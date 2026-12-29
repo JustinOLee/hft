@@ -9,6 +9,7 @@
 //! Usage:
 //!   cargo run -- live [--test-resync] [--place-cancel] [--test-disconnect] <TICKER>...
 //!   cargo run -- replay [--check-actions] [--place-cancel] <log_path>
+//!   cargo run -- brti-record KXBTC15M-TICKER SECONDS NEW_DIR
 //!   cargo run -- balance            (one signed REST request, for testing)
 //!   cargo run -- lab ...            the paper-trading playground (src/lab/)
 //!
@@ -21,6 +22,7 @@
 
 mod action;
 mod book;
+mod brti;
 mod event;
 mod eventlog;
 mod fixed;
@@ -50,7 +52,7 @@ use queue::{EventReader, FileReader};
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
 const USAGE: &str = "usage: hft live [--test-resync] [--place-cancel] [--test-disconnect] <TICKER>...\n       \
-                     hft replay [--check-actions] [--place-cancel] <log_path>\n       hft balance\n       \
+                     hft replay [--check-actions] [--place-cancel] <log_path>\n       hft balance\n       hft brti-record KXBTC15M-TICKER SECONDS NEW_DIR\n       \
                      hft lab record|backtest ... (see src/lab/mod.rs)";
 
 /// Session settings chosen on the command line.
@@ -85,6 +87,7 @@ fn main() -> Result<(), Error> {
             replay(path, check, strategy)
         }
         Some("balance") => balance(),
+        Some("brti-record") => brti::record(&args[1..]),
         Some("get") => get(args.get(1).map(String::as_str)),
         Some("lab") => lab::cli(&args[1..]),
         _ => Err(USAGE.into()),

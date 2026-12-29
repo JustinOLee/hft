@@ -54,6 +54,9 @@ For the strategy ideas themselves, see [STRATEGIES.md](STRATEGIES.md).
    experiments on them. Results: [RESEARCH.md](RESEARCH.md).
 
 Recordings are gzip-compressed (`*.log.gz`, ~350 MB/hour).
+See [interrupt and recovery guidance](../README.md#interrupted-lab-recordings)
+before replaying a cut-off session. Review [crossed books and order exclusions](tickets/P-01-validity.md#crossed-outcome-books)
+when interpreting historical maker results.
 
 ### What a backtest does, second by second
 

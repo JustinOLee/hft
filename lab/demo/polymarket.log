@@ -1,0 +1,8 @@
+{"ts":1199000000000,"conn":21,"kind":"market","data":{"start":1200,"end":1500,"up_token":"U","down_token":"D"}}
+{"ts":1199500000000,"conn":20,"kind":"ws_in","data":"[{\"event_type\":\"book\",\"asset_id\":\"U\",\"bids\":[{\"price\":\"0.38\",\"size\":\"20\"}],\"asks\":[{\"price\":\"0.50\",\"size\":\"20\"}]},{\"event_type\":\"book\",\"asset_id\":\"D\",\"bids\":[{\"price\":\"0.38\",\"size\":\"20\"}],\"asks\":[{\"price\":\"0.50\",\"size\":\"20\"}]}]"}
+{"ts":1200100000000,"conn":20,"kind":"ws_close","data":"synthetic disconnect"}
+{"ts":1201000000000,"conn":20,"kind":"ws_in","data":"{\"event_type\":\"price_change\",\"price_changes\":[{\"asset_id\":\"U\",\"side\":\"SELL\",\"price\":\"0.01\",\"size\":\"20\"}]}"}
+{"ts":1202000000000,"conn":20,"kind":"ws_in","data":"{\"event_type\":\"book\",\"asset_id\":\"U\",\"bids\":[{\"price\":\"0.38\",\"size\":\"20\"}],\"asks\":[{\"price\":\"0.50\",\"size\":\"20\"}]}"}
+{"ts":1203000000000,"conn":20,"kind":"ws_in","data":"{\"event_type\":\"book\",\"asset_id\":\"D\",\"bids\":[{\"price\":\"0.38\",\"size\":\"20\"}],\"asks\":[{\"price\":\"0.50\",\"size\":\"20\"}]}"}
+{"ts":1203100000000,"conn":20,"kind":"ws_in","data":"PONG"}
+{"ts":1501000000000,"conn":21,"kind":"resolution","data":{"start":1200,"up_won":true}}

@@ -1,0 +1,61 @@
+# Market data and replay lab
+
+Use Rust (stable, Cargo with the checked-in lockfile) and Python 3.11+ for
+the offline checks below. The Python BRTI tests use the standard library.
+On a new machine run `cargo fetch --locked` once with registry access.
+The demo needs no credentials, network access, or exchange recordings.
+
+## Replay a synthetic disconnect
+
+From the repository root with `LAB_FIRST_WINDOW` and `LAB_LAST_WINDOW` unset:
+
+```sh
+cargo run --locked --offline -- lab backtest lab/demo lab/demo/config.json
+cargo run --locked --offline -- lab export lab/demo lab/demo/config.json
+cargo test --locked --offline
+python3 -B -m unittest discover -s research -p test_brti.py
+```
+
+The [fixture](lab/demo/) contains nine hand-constructed events. At second
+1200 the simulated buyer sees both books. A disconnect coincides with order
+arrival 100 ms later. The simulator drops that order and ignores a one-cent
+offer sent as a delta before a snapshot. At 1202 only Up has recovered.
+At 1203 Down recovers too. The second order fills at 50 cents per share.
+
+Expect two eligible CSV rows (1200 and 1203 seconds), one dropped order,
+one ignored delta, two evaluations missing books, and one fill. The synthetic
+resolution pays $10 on 10 shares costing $5 plus a $0.125 fee. The table
+rounds the $4.875 difference to +4.88. This is a check of replay arithmetic.
+All inputs, including the event labeled as an official result, are invented.
+
+See the [platform backlog](docs/PLATFORM_BACKLOG.md), [lab notes](docs/LAB.md)
+and [research notes](docs/RESEARCH.md) for capabilities and limitations.
+
+## Audit the inputs
+
+```sh
+cargo run --locked --offline -- lab audit lab/demo lab/demo/config.json
+```
+
+The demo uses the legacy format, so expect `legacy_unverified`. The
+[session integrity guide](docs/tickets/P-06-integrity.md) covers sequence
+checks, manifest fields, compatibility and private retention.
+
+## Interrupted lab recordings
+
+On Linux and macOS, press Ctrl-C once and wait for the lab recorder to exit.
+It asks feed workers to stop and finalize their files. An outstanding network
+call may delay shutdown. A second Ctrl-C quits at once and leaves files cut off. Stopping early can leave outcomes unresolved.
+
+Use strict replay first. For an older or abruptly interrupted session with a
+truncated tail, preserve the original and explicitly request prefix recovery.
+For example, with `DIR` set to the recording directory, run these offline:
+
+```sh
+cargo run --locked --offline -- lab audit --allow-incomplete "$DIR" lab/demo/config.json
+cargo run --locked --offline -- lab backtest --allow-incomplete "$DIR" lab/demo/config.json
+```
+
+Use the study's actual config for analysis. Keep the audit beside any recovered
+results. See the [recovery rules](docs/tickets/P-06-integrity.md#prefix-recovery)
+for cutoffs, warnings, and errors that still stop replay.

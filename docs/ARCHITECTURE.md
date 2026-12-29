@@ -1,8 +1,8 @@
 # Architecture
 
-How the code on `main` works, for someone about to change it. Checked against
-`cbdd38e`. The source wins if they disagree; fix this page in the same change.
-For what is finished, broken, or awaiting review, see
+How this revision's code works, for someone about to change it. Last checked on
+2026-12-29 with the PR #2 changes included. The source wins if they disagree; fix
+this page in the same change. For what is finished, broken, or awaiting review, see
 [PLATFORM_STATE.md](PLATFORM_STATE.md). For why, see [decisions/](decisions/).
 
 ## Two programs in one binary
@@ -38,8 +38,8 @@ LAB (hft lab record, then hft lab backtest)
 
   Coinbase   --> coinbase.log.gz   --+
   Kraken     --> kraken.log.gz     --+--> merge.rs --> sim.rs --> report / CSV
-  Polymarket --> polymarket.log.gz --+                  |  ^
-                 (one thread each)                View  v  |  Intent
+  Polymarket --> polymarket.log.gz --+      (source.rs, |  ^
+                 (one thread each)         validate.rs) v  |  View / Intent
                                                    strategy.rs
 ```
 
@@ -67,21 +67,25 @@ reactor logs each action *before* carrying it out.
 | `sm.rs` | Books, order status, sequence gaps, the place/cancel exercise | `StateMachine::update` |
 | `book.rs`, `fixed.rs` | Kalshi book (bids only); exact price and quantity integers | `Book::apply_delta`, `parse` |
 | `action.rs`, `kalshi.rs` | What may be requested; signing and REST request shapes | `Action`, `Credentials` |
+| `brti.rs` | Read-only capture of one Kalshi book plus the BRTI index | `record` |
 
 ### Lab
 
 | File | Responsibility | Start at |
 | --- | --- | --- |
-| `lab/mod.rs` | `record`, `backtest`, `export` commands | `cli` |
-| `lab/feeds.rs` | One recorder thread per feed, watchdog, market lookup | `record` |
+| `lab/mod.rs` | `record`, `backtest`, `export`, `audit` commands | `cli` |
+| `lab/feeds.rs` | One recorder thread per feed, watchdog, market lookup, Ctrl-C | `record`, `stopping` |
+| `lab/source.rs` | Read one file strictly: order, sequence, end marker, cut-off tails | `Source::next` |
 | `lab/merge.rs` | Merge a session's files into one time-ordered stream | `MergedReader` |
+| `lab/validate.rs` | Reject malformed messages before the simulator sees them | `message` |
+| `lab/audit.rs` | Print a manifest: file hashes, settings, coverage, exclusions | `run` |
 | `lab/sim.rs` | Simulator: spot, windows, simulated orders, scoring | `Sim::update_parsed`, `evaluate` |
 | `lab/pmbook.rs`, `lab/paper.rs` | Polymarket book; cash, fills, fees, settlement | `PmBook`, `Paper::buy` |
 | `lab/model.rs`, `lab/vol.rs` | P(Up) and the volatility estimate | `prob_up_avg`, `Vol` |
 | `lab/strategy.rs`, `lab/config.rs` | Strategies; every setting and its default | `Strategy`, `Config` |
 
 `research/` holds separate Python scripts. They fetch history or read the lab's
-CSV. `research/sweep.py` runs the release binary and parses its printed table,
+CSV; the `brti_*.py` scripts read `brti-record` captures. `research/sweep.py` runs the release binary and parses its printed table,
 so changing that table's columns can break it.
 
 ## Life of an event
@@ -100,6 +104,10 @@ so changing that table's columns can break it.
 | 10, 11 | Coinbase, Kraken |
 | 20, 21 | Polymarket WebSocket, Polymarket REST |
 
+Lab feed files also carry `lab_version` and `lab_seq` (1, 2, 3...) on every line and
+finish with a `feed_end` line. Core and BRTI logs do not. Older lab files without
+these fields still replay, with a warning.
+
 Unknown `kind`s become `Kind::Other` instead of failing, so older readers survive
 newer logs. The core's `start` event carries the session settings because replay
 needs them. The lab's settings come from a separate config file.
@@ -108,12 +116,22 @@ needs them. The lab's settings come from a separate config file.
 
 **In the lab**, each event is handled in this order:
 
-1. Fill simulated orders whose delay has passed, using the book *before* this event.
-2. Apply the event to spot, book, market, or result.
-3. If `eval_ms` has passed, ask the strategy for `Intent`s.
+1. If a feed disconnected, discard its prices or books. Drop simulated orders if
+   the books were lost or the spot price is stale.
+2. Fill simulated orders whose delay has passed, using the book *before* this event.
+3. Apply the event to spot, book, market, or result. A crossed book is excluded
+   until its next snapshot, and orders in that market are dropped.
+4. If `eval_ms` has passed, ask the strategy for `Intent`s. Skip and count the
+   evaluation if spot, either book, or the reference price is missing.
 
 Nothing happens between events, so in a quiet period a due order waits for the
 next one.
+
+## Offline ways to run it
+
+`lab/demo/` is a small synthetic session; see the [README](../README.md) for the
+backtest, export, and audit commands. Recorder tests in `lab/feeds.rs` use fake feeds.
+There is no offline mode for `hft lab record` itself: it connects to live venues.
 
 ## Rules to preserve
 
@@ -123,7 +141,8 @@ next one.
 3. **Ties are deterministic.** The merge orders by `ts`, then by file path.
 4. **Log before acting.** Write an outgoing action or message before sending it.
 5. **Never guess after a gap.** The core drops its books on a sequence gap or
-   disconnect and waits for new snapshots. No reply to an order means `Unknown`.
+   disconnect and waits for new snapshots; the lab also excludes untrusted data and
+   counts it in `Exclusions`. No reply to an order means `Unknown`.
 6. **One writer per log file.**
 7. **Secrets stay out of logs.** Mark such headers with `Header::secret`.
 
@@ -161,5 +180,8 @@ best YES ask = $1 − best NO bid.
   place in line (P-05).
 - The lab settles everything at the end of a run, so payouts cannot be reused (P-04).
 - Binary WebSocket messages are logged as a length only.
+- In `net.rs` and `http.rs`, DNS, connecting, handshakes, requests, and writes have
+  no timeout. A silent server can hold a lab recorder thread, so a second Ctrl-C
+  force-quits. SIGTERM and a closed terminal are not handled (P-11).
 
 Ticket IDs refer to the [backlog](PLATFORM_BACKLOG.md).

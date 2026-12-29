@@ -24,7 +24,9 @@ Include an example or a reproduction command if available.
 ## Read first
 1. <path, symbol, and why it matters>
 2. <nearest test or fixture and how to run it>
-3. <applicable decision, interface contract, or versioned handoff>
+3. <sections of docs/ARCHITECTURE.md and records in docs/decisions/ that apply>
+4. <applicable interface contract or versioned handoff>
+5. <any unfinished draft: where it is, and that it is unverified>
 
 ## Constraints and decisions
 State units, clock, ordering, compatibility, and error behavior where relevant.
