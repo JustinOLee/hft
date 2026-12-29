@@ -125,3 +125,30 @@ pub fn now_nanos() -> u64 {
         .expect("system clock is before 1970")
         .as_nanos() as u64
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_lab_log_is_not_marked_complete() {
+        let path = std::env::temp_dir().join(format!("hft-empty-{}.log.gz", std::process::id()));
+        let log = EventLog::create_lab(path.to_str().unwrap()).unwrap();
+        assert!(log.finish_lab().is_err());
+        let mut text = String::new();
+        io::Read::read_to_string(&mut flate2::read::GzDecoder::new(File::open(&path).unwrap()), &mut text).unwrap();
+        assert!(text.is_empty());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_lab_write_is_latched() {
+        // Every write to /dev/full fails with "no space left on device".
+        let file = OpenOptions::new().write(true).open("/dev/full").unwrap();
+        let mut log = EventLog { sink: Sink::Plain(file), lab_seq: Some(0), lab_failed: false };
+        assert!(log.write(10, "timer", Value::Null).is_err());
+        assert!(log.lab_failed());
+        assert!(log.finish_lab().is_err());
+    }
+}
