@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::Error;
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(serde::Serialize, Deserialize, Debug, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     /// Label for the results table.

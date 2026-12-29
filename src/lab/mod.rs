@@ -28,12 +28,14 @@ pub mod sim;
 pub mod strategy;
 pub mod vol;
 mod validate;
+mod source;
+mod audit;
 
 use crate::eventlog::now_nanos;
 use crate::queue::EventReader;
 use crate::Error;
 
-const USAGE: &str = "usage: hft lab record [--minutes N] [--feeds coinbase,kraken,polymarket] [DIR]\n       hft lab backtest [-v] DIR CONFIG.json...\n       hft lab export DIR CONFIG.json > out.csv";
+const USAGE: &str = "usage: hft lab record [--minutes N] [--feeds coinbase,kraken,polymarket] [DIR]\n       hft lab backtest [-v] DIR CONFIG.json...\n       hft lab export DIR CONFIG.json > out.csv\n       hft lab audit DIR CONFIG.json";
 
 pub fn cli(args: &[String]) -> Result<(), Error> {
     match args.first().map(String::as_str) {
@@ -66,6 +68,10 @@ pub fn cli(args: &[String]) -> Result<(), Error> {
             }
             backtest(dir, configs, verbose)
         }
+        Some("audit") => {
+            let [_, dir, cfg] = args else { return Err(USAGE.into()) };
+            audit::run(dir, resolved(cfg)?)
+        }
         Some("export") => {
             let [_, dir, cfg] = args else { return Err(USAGE.into()) };
             // Every evaluation becomes a row; the strategy still runs (its
@@ -86,18 +92,24 @@ pub fn cli(args: &[String]) -> Result<(), Error> {
     }
 }
 
+fn resolved(path: &str) -> Result<config::Config, Error> {
+    let mut cfg = config::Config::load(path)?;
+    // Command-line overrides, for train/test splits without editing files.
+    if let Ok(v) = std::env::var("LAB_FIRST_WINDOW") {
+        cfg.first_window = v.parse()?;
+    }
+    if let Ok(v) = std::env::var("LAB_LAST_WINDOW") {
+        cfg.last_window = v.parse()?;
+    }
+    cfg.validate()?;
+    Ok(cfg)
+}
+
 fn backtest(dir: &str, configs: &[&String], verbose: bool) -> Result<(), Error> {
     let mut sims = Vec::new();
     for path in configs {
-        let mut cfg = config::Config::load(path)?;
+        let mut cfg = resolved(path)?;
         cfg.verbose |= verbose;
-        // Command-line overrides, for train/test splits without editing files.
-        if let Ok(v) = std::env::var("LAB_FIRST_WINDOW") {
-            cfg.first_window = v.parse()?;
-        }
-        if let Ok(v) = std::env::var("LAB_LAST_WINDOW") {
-            cfg.last_window = v.parse()?;
-        }
         sims.push(sim::Sim::new(cfg)?);
     }
     // Read (and parse) the session ONCE, handing each event to every

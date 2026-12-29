@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 
 pub struct EventLog {
     sink: Sink,
+    lab_seq: Option<u64>,
 }
 
 enum Sink {
@@ -46,7 +47,22 @@ impl EventLog {
         } else {
             Sink::Plain(file)
         };
-        Ok(EventLog { sink })
+        Ok(EventLog { sink, lab_seq: None })
+    }
+
+    /// Only lab feed files opt into sequencing. Core and BRTI logs stay unchanged.
+    pub fn create_lab(path: &str) -> io::Result<Self> {
+        let mut log = Self::create(path)?;
+        log.lab_seq = Some(0);
+        Ok(log)
+    }
+
+    pub fn finish_lab(mut self) -> io::Result<()> {
+        self.write(0, "feed_end", Value::Null)?;
+        if let Sink::Gz { enc, .. } = self.sink {
+            enc.finish()?;
+        }
+        Ok(())
     }
 
     /// Write one event. For plain files, `File` is unbuffered, so each call
@@ -54,19 +70,24 @@ impl EventLog {
     /// this returns, and another thread tailing the file can see it at once.
     pub fn write(&mut self, conn: u64, kind: &str, data: Value) -> io::Result<()> {
         let ts = now_nanos();
-        let event = json!({
+        let mut event = json!({
             "ts": ts,
             "conn": conn,
             "kind": kind,
             "data": data,
         });
+        if let Some(seq) = &mut self.lab_seq {
+            *seq += 1;
+            event["lab_version"] = json!(1);
+            event["lab_seq"] = json!(*seq);
+        }
         let mut line = event.to_string();
         line.push('\n');
         match &mut self.sink {
             Sink::Plain(f) => f.write_all(line.as_bytes()),
             Sink::Gz { enc, last_flush } => {
                 enc.write_all(line.as_bytes())?;
-                if ts - *last_flush >= GZ_FLUSH_NS {
+                if ts.saturating_sub(*last_flush) >= GZ_FLUSH_NS {
                     enc.flush()?; // a "sync flush": everything so far becomes readable
                     *last_flush = ts;
                 }

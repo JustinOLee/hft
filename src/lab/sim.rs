@@ -122,11 +122,12 @@ struct Resting {
     checked: bool,
 }
 
-#[derive(Default, Debug)]
+#[derive(serde::Serialize, Default, Debug)]
 pub struct Exclusions {
     pub missing_spot: u64,
     pub stale_spot: u64,
     pub missing_book: u64,
+    pub missing_reference: u64,
     pub ignored_deltas: u64,
     pub dropped_orders: u64,
 }
@@ -529,7 +530,10 @@ impl Sim {
             self.exclusions.missing_book += 1;
             return Ok(());
         }
-        let Some(open) = w.reference(self.avg_rule) else { return Ok(()) };
+        let Some(open) = w.reference(self.avg_rule) else {
+            self.exclusions.missing_reference += 1;
+            return Ok(());
+        };
         let seconds_left = (w.end * NS).saturating_sub(self.now) as f64 / NS as f64;
         let sigma = self.vol.sigma();
         let p_up = if self.avg_rule {
@@ -742,9 +746,9 @@ impl Report {
             self.brier_model,
             self.brier_market,
             self.forecasts
-        ) + &format!("  excluded(missing_spot={},stale_spot={},missing_book={}) ignored_deltas={} dropped_orders={}",
+        ) + &format!("  excluded(missing_spot={},stale_spot={},missing_book={}) ignored_deltas={} dropped_orders={} missing_reference={}",
             self.exclusions.missing_spot, self.exclusions.stale_spot, self.exclusions.missing_book,
-            self.exclusions.ignored_deltas, self.exclusions.dropped_orders)
+            self.exclusions.ignored_deltas, self.exclusions.dropped_orders, self.exclusions.missing_reference)
     }
 }
 

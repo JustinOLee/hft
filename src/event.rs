@@ -54,7 +54,10 @@ pub enum Kind {
 impl Event {
     /// Parse one line of the log (without the trailing newline).
     pub fn parse(line: &str) -> Result<Event, Error> {
-        let v: Value = serde_json::from_str(line)?;
+        Self::from_value(&serde_json::from_str(line)?)
+    }
+
+    pub(crate) fn from_value(v: &Value) -> Result<Event, Error> {
         let ts = v["ts"].as_u64().ok_or("event missing ts")?;
         let conn = v["conn"].as_u64().ok_or("event missing conn")?;
         let kind_name = v["kind"].as_str().ok_or("event missing kind")?;

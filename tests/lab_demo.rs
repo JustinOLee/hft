@@ -24,3 +24,16 @@ fn synthetic_disconnect_and_recovery() {
     let times: Vec<_> = csv.lines().skip(1).map(|l| l.split(',').next().unwrap()).collect();
     assert_eq!(times, ["1200000000000", "1203000000000"]);
 }
+
+#[test]
+fn audit_declares_legacy_limits_and_identifies_raw_inputs() {
+    let manifest: serde_json::Value = serde_json::from_str(&demo("audit")).unwrap();
+    assert_eq!(manifest["integrity"], "legacy_unverified");
+    assert_eq!(manifest["config"]["budget"], 1000.0);
+    assert_eq!(manifest["exclusions"]["missing_book"], 2);
+    assert_eq!(manifest["sources"][0]["coverage"]["first_ns"], 1200000000000u64);
+    assert_eq!(manifest["sources"][1]["coverage"]["events"], 8);
+    // Independently checked with sha256sum on the raw synthetic fixture.
+    assert_eq!(manifest["sources"][0]["sha256"],
+               "462e8aa5eae99361d0f59a4620548a1804d3b5e54d2bda1d293e73afad0d43ab");
+}

@@ -78,28 +78,32 @@ pub fn record(dir: &str, minutes: Option<u64>, feeds: &[String]) -> Result<(), E
     // One small "start" file per recorder process (named by its start time,
     // so a second recorder in the same folder doesn't collide).
     let mut session = EventLog::create(&format!("{dir}/session-{}.log", now_s()))?;
-    session.write(SESSION_CONN, "start", json!({ "window_s": WINDOW_S, "minutes": minutes, "feeds": feeds }))?;
+    session.write(SESSION_CONN, "start", json!({ "feed_schema": 1, "window_s": WINDOW_S, "minutes": minutes, "feeds": feeds }))?;
     eprintln!("recording {feeds:?} to {dir}/ {}", minutes.map_or("until Ctrl-C".into(), |m| format!("for {m} min")));
 
     // Finish opening every sink before any network worker starts.
-    let logs = feeds.iter().map(|feed| EventLog::create(&format!("{dir}/{feed}.log.gz")))
+    let logs = feeds.iter().map(|feed| EventLog::create_lab(&format!("{dir}/{feed}.log.gz")))
         .collect::<io::Result<Vec<_>>>()?;
     let mut threads = Vec::new();
     for (feed, mut log) in feeds.iter().zip(logs) {
         let name = feed.clone();
-        threads.push(match feed.as_str() {
-            "coinbase" => thread::spawn(move || keep_running(COINBASE_CONN, &name, &mut log, deadline, coinbase_once)),
-            "kraken" => thread::spawn(move || keep_running(KRAKEN_CONN, &name, &mut log, deadline, kraken_once)),
-            "polymarket" => thread::spawn(move || {
-                let mut pm = Polymarket::new();
-                keep_running(POLY_WS_CONN, &name, &mut log, deadline, |log, d| pm.run_once(log, d));
-                pm.final_resolutions(&mut log);
-            }),
-            other => return Err(format!("unknown feed {other:?} (known: {ALL_FEEDS:?})").into()),
-        });
+        threads.push(thread::spawn(move || -> Result<(), Error> {
+            match name.as_str() {
+                "coinbase" => keep_running(COINBASE_CONN, &name, &mut log, deadline, coinbase_once),
+                "kraken" => keep_running(KRAKEN_CONN, &name, &mut log, deadline, kraken_once),
+                "polymarket" => {
+                    let mut pm = Polymarket::new();
+                    keep_running(POLY_WS_CONN, &name, &mut log, deadline, |log, d| pm.run_once(log, d));
+                    pm.final_resolutions(&mut log);
+                }
+                _ => unreachable!("validated feed"),
+            }
+            log.finish_lab()?;
+            Ok(())
+        }));
     }
     for t in threads {
-        t.join().map_err(|_| "a recorder thread panicked")?;
+        t.join().map_err(|_| "a recorder thread panicked")??;
     }
     eprintln!("done: {dir}/");
     Ok(())

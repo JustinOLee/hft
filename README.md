@@ -30,3 +30,13 @@ All inputs, including the event labeled as an official result, are invented.
 
 See the [platform backlog](docs/PLATFORM_BACKLOG.md), [lab notes](docs/LAB.md)
 and [research notes](docs/RESEARCH.md) for capabilities and limitations.
+
+## Audit the inputs
+
+```sh
+cargo run --locked --offline -- lab audit lab/demo lab/demo/config.json
+```
+
+The demo uses the legacy format, so expect `legacy_unverified`. The
+[session integrity guide](docs/tickets/P-06-integrity.md) covers sequence
+checks, manifest fields, compatibility and private retention.

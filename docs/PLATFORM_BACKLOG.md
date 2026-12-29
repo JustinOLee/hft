@@ -189,9 +189,8 @@ Dependencies: P-01, P-04.
 
 ### P-06 — Session integrity, run manifests, and data quality (M)
 
-Evidence: merge assumes sorted inputs; timestamps are local wall time; interrupted
-gzip input may be accepted as end-of-file. A session directory lacks a full
-immutable manifest tying data, assumptions, and code together.
+[Offline audit and sequencing](tickets/P-06-integrity.md) implemented on
+the platform branch. Per-market usable ranges and P-03 diagnostics remain open.
 
 Work: preserve raw events, add schema/version and stable source sequence metadata,
 detect time regressions, gaps, duplicate streams, truncated tails, and missing
@@ -356,9 +355,8 @@ P-08. This backlog does not itself initiate a funded trial.
    verified by QR-001. Original data deleted. PE-REQ-001 in Quant's
    `138292c:quant/tickets/QR-001.md` describes historical coverage and
    recovery requirements for planning only. No new collection scheduled.
-2. **First reliability slice:** P-01 plus targeted regression fixtures, then P-02. Add the
-   minimal offline demo scaffolding from P-07 alongside these. This addresses
-   a known correctness path and gives a visible, teachable result quickly.
+2. **First reliability slice:** P-01, P-02 and the P-07a synthetic demo
+   implemented on the platform branch. Review before main integration.
 3. **Trustworthy replay:** P-03/P-06, then P-04/P-05, and P-08. Gate: a fixed
    session produces reconcilable results with explicit gaps and assumptions.
 4. **Reusable engine:** finish P-07, P-09, and P-11, then P-10. Gate: two
