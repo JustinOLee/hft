@@ -8,8 +8,10 @@ supports historical research. A useful experiment may find no performance gain
 or trading edge. Do not make profitability a requirement unless the ticket
 explicitly defines an appropriate evaluation.
 
-The platform engineering manager in the coordinating chat owns prioritization,
-assignments, shared design decisions, review, and integration. The user has
+See [Roles and handoffs](docs/ROLES.md) for decision ownership across Discovery,
+Quantitative Research, and Platform Engineering. Within Platform Engineering,
+the coordinating manager owns prioritization, assignments, shared design
+decisions, review, and integration. The user has
 authorized routine agent delegation, worktree creation, backlog changes, and Git
 operations including pushes. Apply that authorization within the assigned task;
 it does not expand an offline experiment into live trading.
@@ -17,7 +19,30 @@ it does not expand an offline experiment into live trading.
 Direct user instructions take precedence over this file. Follow any more local
 `AGENTS.md` instructions for files you touch.
 
+## Reading order
+
+Read only what your ticket needs. Managers name the relevant sections.
+
+1. This file, then your assigned ticket.
+2. The parts of [Architecture](docs/ARCHITECTURE.md) covering your subsystem.
+3. The [decision records](docs/decisions/README.md) your change could affect.
+4. The source, tests, and fixtures the ticket names. Code settles disagreements.
+5. Linked handoffs and dependencies.
+
+Managers, and anyone without a ticket, should start with
+[Platform state](docs/PLATFORM_STATE.md). A ticket is ready to assign when an agent
+with only the repository and that ticket could finish, verify, and return the work.
+
+If your change makes one of these pages wrong, fix it in the same change. If the
+page is outside your assignment, report it in your handoff.
+
 ## Start from an assignment
+
+Managers default to assigning implementation to specialized agents through
+[written tickets](docs/TICKET_TEMPLATE.md). Choose the specialist for the
+work and keep architecture, review, and integration with the manager. Split
+independent assignments where useful. Sequence changes that share a contract.
+This default does not authorize workers to delegate their own assignments.
 
 Before editing, establish:
 
@@ -38,6 +63,10 @@ the coordinator. Continue independent read-only investigation where useful.
 
 ## Repository map
 
+- `quant/`: Quantitative Research records and reference calculations where present.
+- `docs/ARCHITECTURE.md`: how the code fits together and where to extend it.
+- `docs/PLATFORM_STATE.md`: what works, known defects, and pending reviews.
+- `docs/decisions/`: why major engineering choices were made.
 - `docs/PLATFORM_BACKLOG.md`: priorities, capability inventory, and dependencies.
 - `docs/tickets/`: bounded assignments and stage-specific completion criteria.
 - `src/main.rs`, `src/sm.rs`, `src/reactor.rs`: core CLI, state, and networking.
@@ -69,12 +98,14 @@ The coordinator integrates reviewed work sequentially and validates the combined
 result. Record completed work and limitations in the assigned ticket; leave
 unrelated backlog reprioritization to the coordinator.
 
-## Discovery and platform handoffs
+## Discovery, research, and platform handoffs
 
 Discovery owns source selection/provenance, interpretation, brief quality, and
 decision history. Its workflow is: select ordered sources, state the purpose,
 select relevant context, prepare a versioned packet, generate/review a brief,
-hand selected work to platform, and retain the outcome.
+route research questions to Quantitative Research and engineering requests to
+Platform Engineering, and retain the outcome. Link related requests when both
+teams are involved.
 
 Packets contain explicitly selected inputs with separate attribution, purpose,
 optional project context, the brief template/evaluation instructions, and a
