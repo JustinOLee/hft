@@ -1,11 +1,26 @@
-//! Offline lab input is immutable. Unlike following a live file, an incomplete
-//! line or gzip member here is a failed recording, even after a valid prefix.
+//! Immutable offline input. Recovery can discard a broken tail, never skip
+//! a bad record and resume, and never create a replacement terminal marker.
 use super::feeds::{COINBASE_CONN, KRAKEN_CONN, POLY_REST_CONN, POLY_WS_CONN};
 use crate::{event::Event, Error};
 use flate2::read::MultiGzDecoder;
 use serde::Serialize;
 use serde_json::Value;
-use std::io::{BufRead, BufReader};
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, ErrorKind, Read};
+
+enum Input {
+    Plain(File),
+    Gzip(Box<MultiGzDecoder<File>>),
+}
+
+impl Read for Input {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(file) => file.read(buf),
+            Self::Gzip(gzip) => gzip.read(buf),
+        }
+    }
+}
 
 #[derive(Default, Serialize)]
 pub struct Coverage {
@@ -13,47 +28,81 @@ pub struct Coverage {
     pub schema: Option<u64>,
     pub session_header: bool,
     pub events: u64,
+    pub replayed_events: u64,
     pub first_ns: Option<u64>,
     pub last_ns: Option<u64>,
     pub feed_errors: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incomplete_reason: Option<&'static str>,
 }
 
 pub struct Source {
-    reader: Box<dyn BufRead>,
+    reader: BufReader<Input>,
+    allow_incomplete: bool,
     pub coverage: Coverage,
     pub path: String,
 }
 
 impl Source {
     pub fn open(path: &str) -> Result<Self, Error> {
-        let file = std::fs::File::open(path)?;
-        let reader: Box<dyn BufRead> = if path.ends_with(".gz") {
-            Box::new(BufReader::new(MultiGzDecoder::new(file)))
+        let file = File::open(path)?;
+        let reader = BufReader::new(if path.ends_with(".gz") {
+            Input::Gzip(Box::new(MultiGzDecoder::new(file)))
         } else {
-            Box::new(BufReader::new(file))
-        };
+            Input::Plain(file)
+        });
         let name = std::path::Path::new(path).file_name().ok_or("missing file name")?;
         let coverage = Coverage { file: name.to_string_lossy().into_owned(), ..Coverage::default() };
-        Ok(Self { reader, coverage, path: path.into() })
+        Ok(Self { reader, coverage, path: path.into(), allow_incomplete: false })
+    }
+
+    pub(super) fn allow_incomplete(&mut self) {
+        self.allow_incomplete = true;
     }
 
     pub fn next(&mut self) -> Result<Option<Event>, Error> {
         self.read().map_err(|e| format!("{} line {}: {e}", self.path, self.coverage.events + 1).into())
     }
 
+    fn incomplete(&mut self, reason: &'static str) -> Result<Option<Event>, Error> {
+        if !self.allow_incomplete || self.coverage.events == 0 || self.coverage.session_header {
+            return Err(reason.into());
+        }
+        self.coverage.incomplete_reason = Some(reason);
+        Ok(None)
+    }
+
+    fn truncated_gzip(&self, err: &io::Error) -> bool {
+        // Never swallow a checksum/deflate error or garbage after a complete
+        // member (an incomplete *next header* also reports UnexpectedEof).
+        err.kind() == ErrorKind::UnexpectedEof
+            && matches!(self.reader.get_ref(), Input::Gzip(gz) if gz.header().is_some())
+    }
+
     fn read(&mut self) -> Result<Option<Event>, Error> {
-        let c = &mut self.coverage;
-        let mut line = String::new();
-        if self.reader.read_line(&mut line)? == 0 {
-            if c.events == 0 { return Err("empty source".into()); }
-            if c.schema.is_some() { return Err("missing feed_end".into()); }
-            return Ok(None);
-        }
-        if !line.ends_with('\n') {
-            return Err("incomplete final line".into());
-        }
-        let v: Value = serde_json::from_str(&line)?;
+        // Keep bytes until framing is known. EOF can split a UTF-8 character.
+        let mut line = Vec::new();
+        let tail = match self.reader.read_until(b'\n', &mut line) {
+            Ok(0) if self.coverage.events == 0 => return Err("empty source".into()),
+            Ok(0) if self.coverage.schema.is_some() => return self.incomplete("missing feed_end"),
+            Ok(0) => return Ok(None),
+            Ok(_) if line.ends_with(b"\n") => None,
+            Ok(_) => Some("incomplete final line"),
+            Err(e) if self.truncated_gzip(&e) => Some("truncated gzip"),
+            Err(e) => return Err(e.into()),
+        };
+        let v: Value = match serde_json::from_slice(&line) {
+            Ok(v) => v,
+            Err(e) if e.is_eof() && tail.is_some() => {
+                if let Err(err) = std::str::from_utf8(&line) {
+                    if err.error_len().is_some() { return Err(err.into()); }
+                }
+                return self.incomplete(tail.unwrap());
+            }
+            Err(e) => return Err(e.into()),
+        };
         let ev = Event::from_value(&v)?;
+        let c = &mut self.coverage;
         if c.last_ns.is_some_and(|ts| ev.ts < ts) {
             return Err("event time regressed".into());
         }
@@ -68,10 +117,17 @@ impl Source {
             return Err("mixed or incomplete lab schema".into());
         }
         if v["kind"] == "feed_end" {
-            if c.schema.is_none() || c.events == 0 || ev.conn != 0 || !self.reader.fill_buf()?.is_empty() {
-                return Err("invalid feed_end or trailing bytes".into());
+            if c.schema.is_none() || c.events == 0 || ev.conn != 0 {
+                return Err("invalid feed_end".into());
             }
-            return Ok(None); // metadata must never trigger a decision
+            if let Some(reason) = tail { return self.incomplete(reason); }
+            // Reading past the marker also checks the gzip trailer.
+            return match self.reader.fill_buf() {
+                Ok([]) => Ok(None), // metadata must never trigger a decision
+                Ok(_) => Err("trailing bytes after feed_end".into()),
+                Err(e) if self.truncated_gzip(&e) => self.incomplete("truncated gzip"),
+                Err(e) => Err(e.into()),
+            };
         }
         let stream = c.file.trim_end_matches(".gz").trim_end_matches(".log");
         let valid_conn = match stream {
@@ -88,6 +144,11 @@ impl Source {
             c.session_header = true;
         } else if c.session_header {
             return Err("extra records in session header".into());
+        }
+        if let Some(reason) = tail {
+            // A complete JSON value with no newline is still unframed.
+            super::sim::parse_message(&ev)?;
+            return self.incomplete(reason);
         }
         c.events += 1;
         c.first_ns.get_or_insert(ev.ts);

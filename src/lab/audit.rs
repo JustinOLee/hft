@@ -24,10 +24,10 @@ fn git(args: &[&str]) -> Option<String> {
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-pub(super) fn run(dir: &str, mut cfg: Config) -> Result<(), Error> {
+pub(super) fn run(dir: &str, mut cfg: Config, allow_incomplete: bool) -> Result<(), Error> {
     cfg.verbose = false;
     let mut sim = Sim::new(cfg.clone())?;
-    let mut events = MergedReader::open_dir(dir)?;
+    let mut events = MergedReader::open_dir(dir, allow_incomplete)?;
     let before = events.sources.iter().map(|s| fingerprint(Path::new(&s.path)))
         .collect::<Result<Vec<_>, _>>()?;
     while let Some(ev) = events.next_event()? {
@@ -54,7 +54,8 @@ pub(super) fn run(dir: &str, mut cfg: Config) -> Result<(), Error> {
         "binary_sha256": binary,
         "config": cfg, "sources": files,
         "clock": "local event time, unix ns",
-        "integrity": if legacy { "legacy_unverified" } else { "sequenced" },
+        "replay_cutoff_ns": events.cutoff_ns,
+        "integrity": if events.cutoff_ns.is_some() { "incomplete" } else if legacy { "legacy_unverified" } else { "sequenced" },
         "feed_errors": errors, "exclusions": report.exclusions,
         "forecasts_scored": report.forecasts, "windows_with_results": report.windows,
         "official_results": report.official, "unsettled": report.unsettled,

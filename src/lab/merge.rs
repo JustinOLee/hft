@@ -17,11 +17,12 @@ pub struct MergedReader {
     /// The next unread event of each source (None = that file is finished).
     heads: Vec<Option<Event>>,
     owners: [Option<usize>; 3],
+    pub(super) cutoff_ns: Option<u64>,
 }
 
 impl MergedReader {
     /// Open every `*.log` and `*.log.gz` file in `dir`.
-    pub fn open_dir(dir: &str) -> Result<MergedReader, Error> {
+    pub fn open_dir(dir: &str, allow_incomplete: bool) -> Result<MergedReader, Error> {
         let mut paths: Vec<String> = std::fs::read_dir(dir)?
             .collect::<std::io::Result<Vec<_>>>()?.into_iter()
             .map(|e| e.path().to_string_lossy().into_owned())
@@ -31,14 +32,15 @@ impl MergedReader {
         if paths.is_empty() {
             return Err(format!("no .log files in {dir}").into());
         }
-        MergedReader::open(&paths)
+        MergedReader::open(&paths, allow_incomplete)
     }
 
-    pub fn open(paths: &[String]) -> Result<MergedReader, Error> {
+    fn open(paths: &[String], allow_incomplete: bool) -> Result<MergedReader, Error> {
         let mut sources = Vec::new();
         let mut heads = Vec::new();
         for p in paths {
             let mut r = Source::open(p)?;
+            if allow_incomplete { r.allow_incomplete(); }
             heads.push(r.next()?);
             sources.push(r);
         }
@@ -74,12 +76,10 @@ impl MergedReader {
         if sources.iter().all(|s| s.coverage.session_header) {
             return Err("no market data streams".into());
         }
-        Ok(MergedReader { sources, heads, owners: [None; 3] })
+        Ok(MergedReader { sources, heads, owners: [None; 3], cutoff_ns: None })
     }
-}
 
-impl EventReader for MergedReader {
-    fn next_event(&mut self) -> Result<Option<Event>, Error> {
+    fn take_earliest(&mut self) -> Result<Option<Event>, Error> {
         // (ts, index): comparing tuples compares ts first, then index.
         let earliest = self.heads.iter().enumerate().filter_map(|(i, h)| h.as_ref().map(|e| (e.ts, i))).min();
         let Some((_, i)) = earliest else { return Ok(None) };
@@ -98,8 +98,31 @@ impl EventReader for MergedReader {
                 return Err(format!("duplicate stream for connection {}", ev.conn).into());
             }
         }
+        if self.cutoff_ns.is_none() {
+            self.sources[i].coverage.replayed_events += 1;
+        }
         self.heads[i] = self.sources[i].next()?;
+        if let Some(reason) = self.sources[i].coverage.incomplete_reason {
+            let cutoff = self.cutoff_ns.get_or_insert(ev.ts);
+            eprintln!("INCOMPLETE: {} ({reason}, last event {} ns), replay cutoff {cutoff} ns",
+                      self.sources[i].coverage.file, ev.ts);
+        }
         Ok(Some(ev))
+    }
+}
+
+impl EventReader for MergedReader {
+    fn next_event(&mut self) -> Result<Option<Event>, Error> {
+        // The read-ahead detects a cut while returning that feed's last
+        // good event. Stop there, including in deterministic timestamp ties.
+        // Still check every remaining record without advancing simulated time.
+        if self.cutoff_ns.is_some() {
+            while let Some(ev) = self.take_earliest()? {
+                super::sim::parse_message(&ev)?;
+            }
+            return Ok(None);
+        }
+        self.take_earliest()
     }
 }
 
@@ -115,12 +138,12 @@ mod tests {
         for name in ["a.log", "b.log"] {
             std::fs::write(dir.join(name), format!("{line}\n")).unwrap();
         }
-        let mut reader = MergedReader::open_dir(dir.to_str().unwrap()).unwrap();
+        let mut reader = MergedReader::open_dir(dir.to_str().unwrap(), false).unwrap();
         reader.next_event().unwrap();
         assert!(reader.next_event().unwrap_err().to_string().contains("duplicate"));
         let header = r#"{"ts":1,"conn":0,"kind":"start","data":{"feeds":["kraken"]}}"#;
         std::fs::write(dir.join("session.log"), format!("{header}\n")).unwrap();
-        assert!(MergedReader::open_dir(dir.to_str().unwrap()).is_err());
+        assert!(MergedReader::open_dir(dir.to_str().unwrap(), false).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -131,7 +154,7 @@ mod tests {
         let line = |ts: u64, conn: u64| format!("{{\"ts\":{ts},\"conn\":{conn},\"kind\":\"timer\",\"data\":null}}\n");
         std::fs::write(dir.join("a.log"), line(1, 1) + &line(5, 1) + &line(7, 1)).unwrap();
         std::fs::write(dir.join("b.log"), line(2, 2) + &line(5, 2)).unwrap();
-        let mut r = MergedReader::open_dir(dir.to_str().unwrap()).unwrap();
+        let mut r = MergedReader::open_dir(dir.to_str().unwrap(), false).unwrap();
         let mut got = Vec::new();
         while let Some(e) = r.next_event().unwrap() {
             got.push((e.ts, e.conn));
