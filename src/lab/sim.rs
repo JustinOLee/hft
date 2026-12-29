@@ -130,6 +130,8 @@ pub struct Exclusions {
     pub missing_reference: u64,
     pub ignored_deltas: u64,
     pub dropped_orders: u64,
+    /// Times a snapshot or change batch left an outcome book crossed.
+    pub crossed_books: u64,
 }
 
 pub struct Sim {
@@ -242,7 +244,7 @@ impl Sim {
         });
         match (&ev.kind, msg) {
             (Kind::WsIn(_), Some(v)) if ev.conn == COINBASE_CONN => self.on_coinbase(v),
-            (Kind::WsIn(_), Some(v)) if ev.conn == POLY_WS_CONN => self.on_polymarket(v)?,
+            (Kind::WsIn(_), Some(v)) if ev.conn == POLY_WS_CONN => self.on_polymarket(v),
             (Kind::WsIn(_), Some(v)) if ev.conn == KRAKEN_CONN => self.on_kraken(v),
             (Kind::Other(name, data), _) if name == "market" => self.on_market(data),
             (Kind::Other(name, data), _) if name == "resolution" => {
@@ -284,6 +286,28 @@ impl Sim {
             self.kraken_mid = None;
             if self.spot_source != SpotSource::Coinbase { self.spot = None; }
         }
+    }
+
+    /// Call only after a whole snapshot or change batch: a move across several
+    /// price levels can look crossed halfway through.
+    ///
+    /// Only the crossed book is reset (deltas are ignored until a snapshot).
+    /// Orders on both outcomes of its window are dropped, because every fill
+    /// needs both books, and an order must not wait out the gap.
+    fn exclude_if_crossed(&mut self, token: Option<&str>) {
+        let Some(&(window, _)) = token.and_then(|t| self.tokens.get(t)) else { return };
+        let Some(book) = self.book_mut(token) else { return };
+        if !book.is_crossed() {
+            return;
+        }
+        *book = PmBook::default();
+        self.exclusions.crossed_books += 1;
+        let before = self.pending.len() + self.resting.len();
+        self.pending.retain(|p| p.window != window);
+        // A spent order (remaining 0) is removed but was not "dropped".
+        let spent = self.resting.iter().filter(|r| r.window == window && r.remaining <= 0.0).count();
+        self.resting.retain(|r| r.window != window);
+        self.exclusions.dropped_orders += (before - self.pending.len() - self.resting.len() - spent) as u64;
     }
 
     fn fresh_spot(&self) -> bool {
@@ -358,7 +382,7 @@ impl Sim {
         }
     }
 
-    fn on_polymarket(&mut self, v: &Value) -> Result<(), Error> {
+    fn on_polymarket(&mut self, v: &Value) {
         // Orders that just reached the exchange get their post-only check
         // against the book as it was, before this message changes it.
         if !self.resting.is_empty() {
@@ -375,6 +399,7 @@ impl Sim {
                     if let Some(book) = self.book_mut(m["asset_id"].as_str()) {
                         book.apply_snapshot(m);
                     }
+                    self.exclude_if_crossed(m["asset_id"].as_str());
                 }
                 Some("price_change") => {
                     let changes = m["price_changes"].as_array().expect("validated batch");
@@ -387,13 +412,10 @@ impl Sim {
                             }
                         }
                     }
-                    // A multi-level move can transiently cross during the batch.
+                    // Check after the batch. A book reset by an earlier entry is
+                    // empty, so it is counted once.
                     for c in changes {
-                        if let Some(book) = self.book_mut(c["asset_id"].as_str()) {
-                            if matches!((book.best_bid(), book.best_ask()), (Some(b), Some(a)) if b >= a) {
-                                return Err(format!("malformed=1 conn={POLY_WS_CONN} ts_ns={} aborted: crossed book", self.now).into());
-                            }
-                        }
+                        self.exclude_if_crossed(c["asset_id"].as_str());
                     }
                 }
                 Some("last_trade_price") => self.on_trade(m),
@@ -403,7 +425,6 @@ impl Sim {
         if !self.resting.is_empty() {
             self.check_book_crosses();
         }
-        Ok(())
     }
 
     /// A trade printed. Would it have hit one of our resting bids?
@@ -746,9 +767,10 @@ impl Report {
             self.brier_model,
             self.brier_market,
             self.forecasts
-        ) + &format!("  excluded(missing_spot={},stale_spot={},missing_book={}) ignored_deltas={} dropped_orders={} missing_reference={}",
+        ) + &format!("  excluded(missing_spot={},stale_spot={},missing_book={}) ignored_deltas={} dropped_orders={} missing_reference={} crossed_books={}",
             self.exclusions.missing_spot, self.exclusions.stale_spot, self.exclusions.missing_book,
-            self.exclusions.ignored_deltas, self.exclusions.dropped_orders, self.exclusions.missing_reference)
+            self.exclusions.ignored_deltas, self.exclusions.dropped_orders, self.exclusions.missing_reference,
+            self.exclusions.crossed_books)
     }
 }
 
@@ -945,6 +967,109 @@ mod tests {
         }
     }
 
+    fn poly(sec: f64, msg: Value) -> Event {
+        ev(sec, POLY_WS_CONN, Kind::WsIn(msg.to_string()))
+    }
+
+    fn snapshot(token: &str, bid: &str, ask: &str) -> Value {
+        json!({"event_type":"book","asset_id":token,
+               "bids":[{"price":bid,"size":"10"}],"asks":[{"price":ask,"size":"10"}]})
+    }
+
+    #[test]
+    fn crossed_snapshot_drops_pending_until_valid_snapshot() {
+        let mut sim = opening("always_up");
+        assert_eq!(sim.pending.len(), 1);
+        sim.update(&poly(1000.55, snapshot("U", "0.41", "0.40"))).unwrap();
+        assert!(sim.pending.is_empty());
+        assert_eq!(sim.exclusions.dropped_orders, 1);
+        assert!(!sim.windows[&1000].up.initialized);
+        assert_eq!(sim.windows[&1000].down.best_bid(), Some(0.58));
+        sim.update(&poly(1001.0, json!({"event_type":"price_change","price_changes":[
+            {"asset_id":"U","side":"BUY","price":"0.41","size":"0"},
+            {"asset_id":"D","side":"BUY","price":"0.59","size":"10"}
+        ]}))).unwrap();
+        assert_eq!(sim.exclusions.ignored_deltas, 1);
+        assert_eq!(sim.exclusions.missing_book, 1);
+        assert_eq!(sim.windows[&1000].down.best_bid(), Some(0.59));
+        assert!(sim.windows[&1000].up.asks.is_empty());
+        assert!(sim.pending.is_empty());
+        assert!(sim.paper.fills.is_empty());
+        sim.update(&poly(1002.0, snapshot("U", "0.38", "0.45"))).unwrap();
+        sim.update(&ticker(1002.2, 70_000.0)).unwrap();
+        assert_eq!(sim.paper.fills.len(), 1);
+        assert_eq!(sim.paper.fills[0].avg_price, 0.45);
+        let report = sim.finish().unwrap();
+        assert!(report.row().contains("crossed_books=1"));
+        assert_eq!(serde_json::to_value(report.exclusions).unwrap()["crossed_books"], 1);
+    }
+
+    #[test]
+    fn crossed_batch_drops_maker_before_recovery_and_trade() {
+        let mut sim = opening("fair_value_maker");
+        assert_eq!(sim.resting.len(), 1);
+        // Two changes to one outcome, ending at bid == ask. Even recovery
+        // within the same message must not resurrect the old Up bid.
+        sim.update(&poly(1000.7, json!([
+            {"event_type":"price_change","price_changes":[
+                {"asset_id":"D","side":"BUY","price":"0.60","size":"10"},
+                {"asset_id":"D","side":"BUY","price":"0.62","size":"10"}]},
+            snapshot("D", "0.58", "0.62"),
+            {"event_type":"last_trade_price","asset_id":"D","side":"BUY","price":"0.62","size":"5"}
+        ]))).unwrap();
+        assert!(sim.windows[&1000].ready());
+        assert!(sim.resting.is_empty());
+        assert!(sim.paper.fills.is_empty());
+        assert_eq!(sim.exclusions.dropped_orders, 1);
+        assert!(sim.finish().unwrap().row().contains("crossed_books=1"));
+    }
+
+    #[test]
+    fn a_filled_order_is_not_counted_as_dropped() {
+        let mut sim = opening("fair_value_maker");
+        sim.update(&poly(1000.7, json!([
+            {"event_type":"last_trade_price","asset_id":"U","side":"SELL","price":"0.38","size":"1000"},
+            snapshot("U", "0.41", "0.40")
+        ]))).unwrap();
+        assert_eq!(sim.paper.fills.len(), 1);
+        assert!(sim.resting.is_empty());
+        assert_eq!((sim.exclusions.crossed_books, sim.exclusions.dropped_orders), (1, 0));
+    }
+
+    #[test]
+    fn transient_cross_and_cross_in_another_market_preserve_orders() {
+        for strategy in ["always_up", "fair_value_maker"] {
+            let mut sim = opening(strategy);
+            sim.update(&ev(1000.51, 21, Kind::Other("market".into(), json!({
+                "start":1300,"end":1600,"up_token":"X","down_token":"Y"
+            })))).unwrap();
+            sim.update(&poly(1000.55, json!([
+                snapshot("X", "0.40", "0.40"),
+                {"event_type":"price_change","price_changes":[
+                    {"asset_id":"U","side":"SELL","price":"0.37","size":"10"},
+                    {"asset_id":"U","side":"SELL","price":"0.37","size":"0"}]}
+            ]))).unwrap();
+            assert!(!sim.windows[&1300].up.initialized);
+            assert!(sim.windows[&1000].ready());
+            assert_eq!(sim.exclusions.dropped_orders, 0);
+            sim.update(&poly(1000.7, json!({"event_type":"last_trade_price","asset_id":"U",
+                "side":"SELL","price":"0.38","size":"5"}))).unwrap();
+            assert_eq!(sim.paper.fills.len(), 1);
+            assert!(sim.finish().unwrap().row().contains("crossed_books=1"));
+        }
+    }
+
+    #[test]
+    fn arrival_uses_valid_pre_event_depth() {
+        let mut sim = opening("always_up");
+        sim.update(&poly(1000.6, json!({"event_type":"price_change","price_changes":[
+            {"asset_id":"U","side":"SELL","price":"0.37","size":"10"}
+        ]}))).unwrap();
+        assert_eq!(sim.paper.fills.len(), 1);
+        assert_eq!(sim.paper.fills[0].avg_price, 0.40);
+        assert!(!sim.windows[&1000].ready());
+    }
+
     #[test]
     fn pongs_do_not_refresh_spot_or_invalidate_quiet_books() {
         let mut sim = opening("always_up");
@@ -988,6 +1113,7 @@ mod tests {
     fn malformed_inputs_abort_before_arrivals() {
         for (conn, raw) in [
             (POLY_WS_CONN, "{"),
+            (POLY_WS_CONN, r#"{"event_type":"book","asset_id":"U","bids":[{"price":"0.5","size":"1"},{"price":"0.5","size":"2"}],"asks":[{"price":"0.4","size":"1"}]}"#),
             (POLY_WS_CONN, r#"{"event_type":"book","asset_id":"U","asks":[]}"#),
             (POLY_WS_CONN, r#"{"event_type":"price_change","price_changes":[{"asset_id":"U","side":"BUY","price":"2","size":"4"}]}"#),
             (COINBASE_CONN, r#"{"type":"ticker","best_bid":"NaN","best_ask":"1"}"#),

@@ -35,18 +35,15 @@ fn poly(m: &Value) -> Result<(), &'static str> {
             if !token(&m["asset_id"]) {
                 return Err("missing snapshot token");
             }
-            let mut best = [None, None];
-            for (i, side) in ["bids", "asks"].iter().enumerate() {
+            // A crossed book is well-formed data about an untrustworthy market:
+            // the simulator excludes that book (sim.rs) instead of aborting.
+            for side in ["bids", "asks"] {
                 let mut prices = BTreeSet::new();
-                for row in m[*side].as_array().ok_or("missing snapshot side")? {
+                for row in m[side].as_array().ok_or("missing snapshot side")? {
                     if !prices.insert(level(row, false)?) {
                         return Err("duplicate snapshot level");
                     }
                 }
-                best[i] = if i == 0 { prices.last() } else { prices.first() }.copied();
-            }
-            if matches!(best, [Some(b), Some(a)] if b >= a) {
-                return Err("crossed snapshot");
             }
         }
         Some(kind @ ("price_change" | "last_trade_price")) => {

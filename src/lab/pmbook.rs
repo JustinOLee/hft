@@ -76,6 +76,12 @@ impl PmBook {
         self.asks.values().next().copied().unwrap_or(0.0)
     }
 
+    /// Best bid at or above best ask. A real exchange would have matched
+    /// those orders, so our copy of the book is wrong.
+    pub fn is_crossed(&self) -> bool {
+        matches!((self.bids.keys().next_back(), self.asks.keys().next()), (Some(b), Some(a)) if b >= a)
+    }
+
     pub fn mid(&self) -> Option<f64> {
         Some((self.best_bid()? + self.best_ask()?) / 2.0)
     }
