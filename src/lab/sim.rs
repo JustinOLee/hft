@@ -169,6 +169,7 @@ pub const EXPORT_HEADER: &str =
 
 impl Sim {
     pub fn new(cfg: Config) -> Result<Sim, Error> {
+        cfg.validate()?;
         let avg_rule = match cfg.model.as_str() {
             "avg60" => true,
             "point" => false,
@@ -212,15 +213,15 @@ impl Sim {
         Ok(())
     }
 
-    pub fn update(&mut self, ev: &Event) {
-        let msg = parse_message(ev);
-        self.update_parsed(ev, msg.as_ref());
+    pub fn update(&mut self, ev: &Event) -> Result<(), Error> {
+        let msg = parse_message(ev)?;
+        self.update_parsed(ev, msg.as_ref())
     }
 
     /// Same as `update`, for callers that already parsed the message inside
     /// the event (see `parse_message`). A sweep parses each message once and
     /// hands it to many simulators.
-    pub fn update_parsed(&mut self, ev: &Event, msg: Option<&Value>) {
+    pub(super) fn update_parsed(&mut self, ev: &Event, msg: Option<&Value>) -> Result<(), Error> {
         self.now = ev.ts;
         // A connection boundary wins ties with simulated arrivals. An
         // interrupted order cannot resume with the next session's depth.
@@ -240,7 +241,7 @@ impl Sim {
         });
         match (&ev.kind, msg) {
             (Kind::WsIn(_), Some(v)) if ev.conn == COINBASE_CONN => self.on_coinbase(v),
-            (Kind::WsIn(_), Some(v)) if ev.conn == POLY_WS_CONN => self.on_polymarket(v),
+            (Kind::WsIn(_), Some(v)) if ev.conn == POLY_WS_CONN => self.on_polymarket(v)?,
             (Kind::WsIn(_), Some(v)) if ev.conn == KRAKEN_CONN => self.on_kraken(v),
             (Kind::Other(name, data), _) if name == "market" => self.on_market(data),
             (Kind::Other(name, data), _) if name == "resolution" => {
@@ -251,10 +252,12 @@ impl Sim {
             _ => {}
         }
         if self.now >= self.next_eval {
-            self.evaluate();
+            self.evaluate()?;
             let step = self.cfg.eval_ms * 1_000_000;
-            self.next_eval = (self.now / step + 1) * step;
+            self.next_eval = self.now.checked_add(step - self.now % step)
+                .ok_or("evaluation deadline overflows nanoseconds")?;
         }
+        Ok(())
     }
 
     fn discard_orders(&mut self) {
@@ -354,7 +357,7 @@ impl Sim {
         }
     }
 
-    fn on_polymarket(&mut self, v: &Value) {
+    fn on_polymarket(&mut self, v: &Value) -> Result<(), Error> {
         // Orders that just reached the exchange get their post-only check
         // against the book as it was, before this message changes it.
         if !self.resting.is_empty() {
@@ -373,12 +376,21 @@ impl Sim {
                     }
                 }
                 Some("price_change") => {
-                    for c in m["price_changes"].as_array().into_iter().flatten() {
+                    let changes = m["price_changes"].as_array().expect("validated batch");
+                    for c in changes {
                         if let Some(book) = self.book_mut(c["asset_id"].as_str()) {
                             if book.initialized {
                                 book.apply_change(c);
                             } else {
                                 self.exclusions.ignored_deltas += 1;
+                            }
+                        }
+                    }
+                    // A multi-level move can transiently cross during the batch.
+                    for c in changes {
+                        if let Some(book) = self.book_mut(c["asset_id"].as_str()) {
+                            if matches!((book.best_bid(), book.best_ask()), (Some(b), Some(a)) if b >= a) {
+                                return Err(format!("malformed=1 conn={POLY_WS_CONN} ts_ns={} aborted: crossed book", self.now).into());
                             }
                         }
                     }
@@ -390,6 +402,7 @@ impl Sim {
         if !self.resting.is_empty() {
             self.check_book_crosses();
         }
+        Ok(())
     }
 
     /// A trade printed. Would it have hit one of our resting bids?
@@ -502,21 +515,21 @@ impl Sim {
         })
     }
 
-    fn evaluate(&mut self) {
-        let Some(w) = self.active_window() else { return };
+    fn evaluate(&mut self) -> Result<(), Error> {
+        let Some(w) = self.active_window() else { return Ok(()) };
         let Some(spot) = self.spot else {
             self.exclusions.missing_spot += 1;
-            return;
+            return Ok(());
         };
         if !self.fresh_spot() {
             self.exclusions.stale_spot += 1;
-            return;
+            return Ok(());
         }
         if !w.ready() {
             self.exclusions.missing_book += 1;
-            return;
+            return Ok(());
         }
-        let Some(open) = w.reference(self.avg_rule) else { return };
+        let Some(open) = w.reference(self.avg_rule) else { return Ok(()) };
         let seconds_left = (w.end * NS).saturating_sub(self.now) as f64 / NS as f64;
         let sigma = self.vol.sigma();
         let p_up = if self.avg_rule {
@@ -558,11 +571,12 @@ impl Sim {
             )
         });
         if let (Some(out), Some(row)) = (self.export.as_mut(), row) {
-            let _ = writeln!(out, "{row}");
+            writeln!(out, "{row}")?;
         }
         self.windows.get_mut(&start).expect("exists").forecasts.push((p_up, market));
 
-        let due = self.now + self.cfg.latency_ms * 1_000_000;
+        let due = self.now.checked_add(self.cfg.latency_ms * 1_000_000)
+            .ok_or("order deadline overflows nanoseconds")?;
         // A decision replaces all of our resting orders in this window: the
         // old ones are canceled, which takes effect after the latency.
         for r in self.resting.iter_mut().filter(|r| r.window == start) {
@@ -590,6 +604,7 @@ impl Sim {
                 self.pending.push(Pending { due, window: start, intent });
             }
         }
+        Ok(())
     }
 
     fn fill_due_orders(&mut self) {
@@ -611,7 +626,10 @@ impl Sim {
     }
 
     /// End of data: settle every window we can and score the forecasts.
-    pub fn finish(mut self) -> Report {
+    pub fn finish(mut self) -> Result<Report, Error> {
+        if let Some(out) = self.export.as_mut() {
+            out.flush()?;
+        }
         let mut r = Report { exclusions: self.exclusions, name: self.cfg.name.clone(), start_cash: self.cfg.budget, ..Report::default() };
         let (mut model_sq, mut market_sq) = (0.0, 0.0);
         for (&start, w) in self.windows.iter_mut() {
@@ -651,7 +669,7 @@ impl Sim {
         };
         r.window_pnls = self.windows.values().filter(|w| w.pnl != 0.0).map(|w| (w.start, w.pnl)).collect();
         r.end_cash = self.paper.cash;
-        r
+        Ok(r)
     }
 }
 
@@ -663,13 +681,10 @@ enum SpotSource {
 }
 
 /// The JSON inside a websocket message, if the sim cares about this event.
-pub fn parse_message(ev: &Event) -> Option<Value> {
-    match &ev.kind {
-        Kind::WsIn(text) if [COINBASE_CONN, KRAKEN_CONN, POLY_WS_CONN].contains(&ev.conn) => {
-            serde_json::from_str(text).ok()
-        }
-        _ => None,
-    }
+pub fn parse_message(ev: &Event) -> Result<Option<Value>, Error> {
+    super::validate::message(ev).map_err(|reason| {
+        format!("malformed=1 conn={} ts_ns={} aborted: {reason}", ev.conn, ev.ts).into()
+    })
 }
 
 /// Average of the per-second prices in [from, to), if there are at least
@@ -776,9 +791,9 @@ mod tests {
     fn run(cfg: Config) -> Report {
         let mut sim = Sim::new(cfg).unwrap();
         for e in session() {
-            sim.update(&e);
+            sim.update(&e).unwrap();
         }
-        sim.finish()
+        sim.finish().unwrap()
     }
 
     #[test]
@@ -820,9 +835,9 @@ mod tests {
         let cfg = Config { strategy: "fair_value_maker".into(), edge: 0.05, ..Config::default() };
         let mut sim = Sim::new(cfg).unwrap();
         for e in &evs {
-            sim.update(e);
+            sim.update(e).unwrap();
         }
-        let r = sim.finish();
+        let r = sim.finish().unwrap();
         assert_eq!(r.fills, 2, "{r:?}");
         // 7 shares at 39c, no maker fee, Up won: 7 * 0.61
         assert!((r.end_cash - r.start_cash - 7.0 * 0.61).abs() < 1e-9, "{r:?}");
@@ -867,9 +882,9 @@ mod tests {
         evs.sort_by_key(|e| e.ts);
         let mut sim = Sim::new(Config { spot_source: source.into(), ..Config::default() }).unwrap();
         for e in &evs {
-            sim.update(e);
+            sim.update(e).unwrap();
         }
-        sim.finish()
+        sim.finish().unwrap()
     }
 
     #[test]
@@ -890,7 +905,7 @@ mod tests {
     fn opening(strategy: &str) -> Sim {
         let mut sim = Sim::new(Config { strategy: strategy.into(), ..Config::default() }).unwrap();
         for e in session().iter().take_while(|e| e.ts < 1001 * NS) {
-            sim.update(e);
+            sim.update(e).unwrap();
         }
         sim
     }
@@ -904,23 +919,23 @@ mod tests {
         ] {
             let mut sim = opening("always_up");
             assert_eq!(sim.pending.len(), 1);
-            sim.update(&ev(1000.6, POLY_WS_CONN, boundary));
+            sim.update(&ev(1000.6, POLY_WS_CONN, boundary)).unwrap();
             assert_eq!(sim.exclusions.dropped_orders, 1);
             assert!(sim.paper.fills.is_empty());
             let delta = json!({"event_type":"price_change","price_changes":[
                 {"asset_id":"U","side":"SELL","price":"0.1","size":"10"}]});
-            sim.update(&ev(1001.0, POLY_WS_CONN, Kind::WsIn(delta.to_string())));
+            sim.update(&ev(1001.0, POLY_WS_CONN, Kind::WsIn(delta.to_string()))).unwrap();
             assert_eq!(sim.exclusions.ignored_deltas, 1);
             assert!(sim.windows[&1000].up.asks.is_empty());
             let snapshot = |sec, id| ev(sec, POLY_WS_CONN, Kind::WsIn(json!({
                 "event_type":"book", "asset_id":id, "bids":[],
                 "asks":[{"price":"0.50","size":"10"}]
             }).to_string()));
-            sim.update(&snapshot(1002.0, "U"));
+            sim.update(&snapshot(1002.0, "U")).unwrap();
             assert!(sim.pending.is_empty());
             assert_eq!(sim.exclusions.missing_book, 2);
-            sim.update(&snapshot(1003.0, "D"));
-            sim.update(&ev(1003.2, POLY_WS_CONN, Kind::WsIn("PONG".into())));
+            sim.update(&snapshot(1003.0, "D")).unwrap();
+            sim.update(&ev(1003.2, POLY_WS_CONN, Kind::WsIn("PONG".into()))).unwrap();
             assert_eq!(sim.paper.fills.len(), 1);
             assert_eq!(sim.paper.fills[0].avg_price, 0.5);
         }
@@ -929,12 +944,12 @@ mod tests {
     #[test]
     fn pongs_do_not_refresh_spot_or_invalidate_quiet_books() {
         let mut sim = opening("always_up");
-        sim.update(&ev(1006.0, COINBASE_CONN, Kind::Other("pong".into(), Value::Null)));
+        sim.update(&ev(1006.0, COINBASE_CONN, Kind::Other("pong".into(), Value::Null))).unwrap();
         assert_eq!(sim.exclusions.stale_spot, 1);
         assert_eq!(sim.exclusions.dropped_orders, 1);
         assert!(sim.paper.fills.is_empty());
-        sim.update(&ticker(1007.0, 70_000.0));
-        sim.update(&ev(1007.2, POLY_WS_CONN, Kind::WsIn("PONG".into())));
+        sim.update(&ticker(1007.0, 70_000.0)).unwrap();
+        sim.update(&ev(1007.2, POLY_WS_CONN, Kind::WsIn("PONG".into()))).unwrap();
         assert_eq!(sim.paper.fills.len(), 1);
     }
 
@@ -943,11 +958,11 @@ mod tests {
         for conn in [COINBASE_CONN, POLY_WS_CONN, 0] {
             let mut sim = opening("fair_value_maker");
             assert!(!sim.resting.is_empty());
-            sim.update(&ev(1000.7, conn, Kind::Other("feed_error".into(), Value::Null)));
+            sim.update(&ev(1000.7, conn, Kind::Other("feed_error".into(), Value::Null))).unwrap();
             assert!(sim.resting.is_empty());
             let trade = json!({"event_type":"last_trade_price","asset_id":"U",
                                "price":"0.38","size":"5","side":"SELL"});
-            sim.update(&ev(1000.8, POLY_WS_CONN, Kind::WsIn(trade.to_string())));
+            sim.update(&ev(1000.8, POLY_WS_CONN, Kind::WsIn(trade.to_string()))).unwrap();
             assert!(sim.paper.fills.is_empty());
         }
     }
@@ -955,14 +970,55 @@ mod tests {
     #[test]
     fn stale_mean_cannot_seed_reference() {
         let mut sim = Sim::new(Config { spot_source: "mean".into(), ..Config::default() }).unwrap();
-        sim.update(&kraken(990.0, 70_000.0));
-        sim.update(&ticker(1000.0, 70_010.0));
+        sim.update(&kraken(990.0, 70_000.0)).unwrap();
+        sim.update(&ticker(1000.0, 70_010.0)).unwrap();
         assert!(sim.seconds.is_empty());
-        sim.update(&kraken(1000.1, 70_012.0));
+        sim.update(&kraken(1000.1, 70_012.0)).unwrap();
         assert_eq!(sim.seconds.back(), Some(&(1000, 70_011.0)));
-        sim.update(&ev(1000.2, KRAKEN_CONN, Kind::WsClose));
-        sim.update(&ticker(1000.3, 70_100.0));
+        sim.update(&ev(1000.2, KRAKEN_CONN, Kind::WsClose)).unwrap();
+        sim.update(&ticker(1000.3, 70_100.0)).unwrap();
         assert!(!sim.fresh_spot());
+    }
+
+    #[test]
+    fn malformed_inputs_abort_before_arrivals() {
+        for (conn, raw) in [
+            (POLY_WS_CONN, "{"),
+            (POLY_WS_CONN, r#"{"event_type":"book","asset_id":"U","asks":[]}"#),
+            (POLY_WS_CONN, r#"{"event_type":"price_change","price_changes":[{"asset_id":"U","side":"BUY","price":"2","size":"4"}]}"#),
+            (COINBASE_CONN, r#"{"type":"ticker","best_bid":"NaN","best_ask":"1"}"#),
+            (KRAKEN_CONN, r#"{"channel":"ticker","data":[{"bid":5,"ask":4}]}"#),
+        ] {
+            let mut sim = opening("always_up");
+            let error = sim.update(&ev(1001.0, conn, Kind::WsIn(raw.into()))).unwrap_err();
+            assert!(error.to_string().contains(&format!("malformed=1 conn={conn}")));
+            assert!(sim.paper.fills.is_empty());
+        }
+    }
+
+    #[test]
+    fn export_propagates_row_and_flush_failures() {
+        struct Broken { fail_write: bool }
+        impl std::io::Write for Broken {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                if self.fail_write { return Err(std::io::Error::other("row")); }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> { Err(std::io::Error::other("flush")) }
+        }
+        let mut sim = opening("none");
+        sim.export = Some(Box::new(Broken { fail_write: true }));
+        assert_eq!(sim.update(&ticker(1001.0, 70_000.0)).unwrap_err().to_string(), "row");
+        let mut sim = opening("none");
+        sim.export_to(Box::new(Broken { fail_write: false })).unwrap();
+        assert_eq!(sim.finish().unwrap_err().to_string(), "flush");
+    }
+
+    #[test]
+    fn reject_event_time_overflow() {
+        let mut sim = Sim::new(Config::default()).unwrap();
+        let event = Event { ts: u64::MAX, conn: 0, kind: Kind::Timer };
+        assert!(sim.update(&event).unwrap_err().to_string().contains("deadline"));
     }
 
     #[test]

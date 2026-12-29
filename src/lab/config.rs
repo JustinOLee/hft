@@ -95,6 +95,44 @@ impl Default for Config {
 }
 
 impl Config {
+    pub fn validate(&self) -> Result<(), Error> {
+        for (name, value) in [
+            ("budget", self.budget), ("shares", self.shares), ("max_shares", self.max_shares),
+            ("vol_prior", self.vol_prior), ("vol_halflife_s", self.vol_halflife_s),
+        ] {
+            if !value.is_finite() || value <= 0.0 {
+                return Err(format!("{name} must be finite and positive").into());
+            }
+        }
+        if !self.vol_prior.powi(2).is_normal() {
+            return Err("vol_prior squared is outside the supported range".into());
+        }
+        for (name, value, max) in [
+            ("edge", self.edge, 1.0), ("fee_rate", self.fee_rate, 1.0),
+            ("maker_fee_rate", self.maker_fee_rate, 1.0),
+            ("no_trade_last_s", self.no_trade_last_s, super::feeds::WINDOW_S as f64),
+        ] {
+            if !(0.0..=max).contains(&value) {
+                return Err(format!("{name} must be in 0..={max}").into());
+            }
+        }
+        if self.eval_ms == 0 || self.max_spot_age_ms == 0 {
+            return Err("eval_ms and max_spot_age_ms must be positive".into());
+        }
+        for (name, ms) in [("eval_ms", self.eval_ms), ("max_spot_age_ms", self.max_spot_age_ms),
+                           ("latency_ms", self.latency_ms)] {
+            if ms.checked_mul(1_000_000).is_none() {
+                return Err(format!("{name} overflows nanoseconds").into());
+            }
+        }
+        if self.first_window.max(self.last_window) > u64::MAX / 1_000_000_000
+            || (self.last_window != 0 && self.last_window < self.first_window)
+        {
+            return Err("invalid first_window / last_window range in seconds".into());
+        }
+        Ok(())
+    }
+
     pub fn load(path: &str) -> Result<Config, Error> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
         let mut cfg: Config = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
@@ -102,6 +140,30 @@ impl Config {
             // Use the file name as the label if none was given.
             cfg.name = std::path::Path::new(path).file_stem().map_or(path.into(), |s| s.to_string_lossy().into_owned());
         }
+        cfg.validate().map_err(|e| format!("{path}: {e}"))?;
         Ok(cfg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_bad_ranges_before_replay() {
+        let cfg = Config::default();
+        for bad in [
+            Config { eval_ms: 0, ..cfg.clone() },
+            Config { latency_ms: u64::MAX, ..cfg.clone() },
+            Config { max_spot_age_ms: 0, ..cfg.clone() },
+            Config { edge: f64::NAN, ..cfg.clone() },
+            Config { maker_fee_rate: -0.1, ..cfg.clone() },
+            Config { shares: f64::INFINITY, ..cfg.clone() },
+            Config { vol_halflife_s: 0.0, ..cfg.clone() },
+            Config { first_window: 9, last_window: 8, ..cfg.clone() },
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+        assert!(Config { latency_ms: 0, ..cfg }.validate().is_ok());
     }
 }

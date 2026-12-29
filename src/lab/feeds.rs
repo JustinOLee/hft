@@ -57,17 +57,35 @@ pub const ALL_FEEDS: &[&str] = &["coinbase", "kraken", "polymarket"];
 /// can even be added to a session that's already being recorded, by a
 /// second `hft lab record --feeds kraken` into the same folder.
 pub fn record(dir: &str, minutes: Option<u64>, feeds: &[String]) -> Result<(), Error> {
+    if dir.is_empty() || feeds.is_empty() {
+        return Err("record requires a directory and at least one feed".into());
+    }
+    let mut unique = BTreeSet::new();
+    for feed in feeds {
+        if !ALL_FEEDS.contains(&feed.as_str()) || !unique.insert(feed) {
+            return Err(format!("unknown or repeated feed {feed:?} (known: {ALL_FEEDS:?})").into());
+        }
+        let root = std::path::Path::new(dir);
+        if root.join(format!("{feed}.log.gz")).try_exists()? || root.join(format!("{feed}.log")).try_exists()? {
+            return Err(format!("existing recording for {feed} in {dir}").into());
+        }
+    }
+    let deadline = minutes.map(|m| {
+        let secs = m.checked_mul(60).filter(|s| *s > 0).ok_or("invalid --minutes")?;
+        Instant::now().checked_add(Duration::from_secs(secs)).ok_or("--minutes too large")
+    }).transpose()?;
     std::fs::create_dir_all(dir)?;
-    let deadline = minutes.map(|m| Instant::now() + Duration::from_secs(m * 60));
     // One small "start" file per recorder process (named by its start time,
     // so a second recorder in the same folder doesn't collide).
     let mut session = EventLog::create(&format!("{dir}/session-{}.log", now_s()))?;
     session.write(SESSION_CONN, "start", json!({ "window_s": WINDOW_S, "minutes": minutes, "feeds": feeds }))?;
     eprintln!("recording {feeds:?} to {dir}/ {}", minutes.map_or("until Ctrl-C".into(), |m| format!("for {m} min")));
 
+    // Finish opening every sink before any network worker starts.
+    let logs = feeds.iter().map(|feed| EventLog::create(&format!("{dir}/{feed}.log.gz")))
+        .collect::<io::Result<Vec<_>>>()?;
     let mut threads = Vec::new();
-    for feed in feeds {
-        let mut log = EventLog::create(&format!("{dir}/{feed}.log.gz"))?;
+    for (feed, mut log) in feeds.iter().zip(logs) {
         let name = feed.clone();
         threads.push(match feed.as_str() {
             "coinbase" => thread::spawn(move || keep_running(COINBASE_CONN, &name, &mut log, deadline, coinbase_once)),
@@ -370,6 +388,25 @@ impl Polymarket {
                 eprintln!("polymarket: {e}");
             }
             thread::sleep(Duration::from_secs(20));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_capture_never_creates_a_directory() {
+        let dir = std::env::temp_dir().join(format!("hft-preflight-{}", std::process::id()));
+        assert!(!dir.exists());
+        for (minutes, list) in [
+            (1, vec!["coinbase", "bad"]), (1, vec!["kraken", "kraken"]),
+            (1, vec![]), (0, vec!["coinbase"]), (u64::MAX, vec!["polymarket"]),
+        ] {
+            let feeds: Vec<_> = list.into_iter().map(String::from).collect();
+            assert!(record(dir.to_str().unwrap(), Some(minutes), &feeds).is_err());
+            assert!(!dir.exists());
         }
     }
 }

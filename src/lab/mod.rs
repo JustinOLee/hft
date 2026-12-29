@@ -27,6 +27,7 @@ pub mod pmbook;
 pub mod sim;
 pub mod strategy;
 pub mod vol;
+mod validate;
 
 use crate::eventlog::now_nanos;
 use crate::queue::EventReader;
@@ -40,12 +41,17 @@ pub fn cli(args: &[String]) -> Result<(), Error> {
             let mut minutes = None;
             let mut dir = None;
             let mut list: Vec<String> = feeds::ALL_FEEDS.iter().map(|s| s.to_string()).collect();
+            let mut seen_feeds = false;
             let mut it = args[1..].iter();
             while let Some(a) = it.next() {
                 match a.as_str() {
-                    "--minutes" => minutes = Some(it.next().ok_or(USAGE)?.parse()?),
-                    "--feeds" => list = it.next().ok_or(USAGE)?.split(',').map(String::from).collect(),
-                    d => dir = Some(d.to_string()),
+                    "--minutes" if minutes.is_none() => minutes = Some(it.next().ok_or(USAGE)?.parse()?),
+                    "--feeds" if !seen_feeds => {
+                        seen_feeds = true;
+                        list = it.next().ok_or(USAGE)?.split(',').map(String::from).collect();
+                    }
+                    d if !d.starts_with('-') && dir.is_none() => dir = Some(d.to_string()),
+                    _ => return Err(USAGE.into()),
                 }
             }
             let dir = dir.unwrap_or_else(|| format!("data/{}", now_nanos() / 1_000_000_000));
@@ -64,13 +70,15 @@ pub fn cli(args: &[String]) -> Result<(), Error> {
             let [_, dir, cfg] = args else { return Err(USAGE.into()) };
             // Every evaluation becomes a row; the strategy still runs (its
             // holdings show in nothing here, but config levers apply).
-            let mut sim = sim::Sim::new(config::Config::load(cfg)?)?;
+            let mut cfg = config::Config::load(cfg)?;
+            cfg.verbose = false; // stdout is reserved for CSV
+            let mut sim = sim::Sim::new(cfg)?;
             sim.export_to(Box::new(std::io::BufWriter::new(std::io::stdout())))?;
             let mut events = merge::MergedReader::open_dir(dir)?;
             while let Some(ev) = events.next_event()? {
-                sim.update(&ev);
+                sim.update(&ev)?;
             }
-            let r = sim.finish();
+            let r = sim.finish()?;
             eprintln!("exported; {} windows with results", r.windows);
             Ok(())
         }
@@ -98,12 +106,12 @@ fn backtest(dir: &str, configs: &[&String], verbose: bool) -> Result<(), Error> 
     // gets exactly the result it would get alone.
     let mut events = merge::MergedReader::open_dir(dir)?;
     while let Some(ev) = events.next_event()? {
-        let msg = sim::parse_message(&ev);
+        let msg = sim::parse_message(&ev)?;
         for sim in &mut sims {
-            sim.update_parsed(&ev, msg.as_ref());
+            sim.update_parsed(&ev, msg.as_ref())?;
         }
     }
-    let reports: Vec<sim::Report> = sims.into_iter().map(|s| s.finish()).collect();
+    let reports: Vec<sim::Report> = sims.into_iter().map(|s| s.finish()).collect::<Result<_, _>>()?;
 
     let r0 = &reports[0];
     println!(

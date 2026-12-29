@@ -121,6 +121,7 @@ cannot produce eligible decisions or fills. Reports expose exclusions and reason
 Dependencies: none.
 
 ### P-02 — Validate configuration and fail observably (S)
+[Implementation and limits](tickets/P-02-validation.md) on the platform branch.
 
 Evidence: `Config::load` rejects unknown keys but not invalid ranges; `eval_ms = 0`
 reaches division by zero. Export write errors are discarded; malformed market
