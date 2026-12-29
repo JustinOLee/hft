@@ -945,6 +945,97 @@ mod tests {
         }
     }
 
+    fn poly(sec: f64, msg: Value) -> Event {
+        ev(sec, POLY_WS_CONN, Kind::WsIn(msg.to_string()))
+    }
+
+    fn snapshot(token: &str, bid: &str, ask: &str) -> Value {
+        json!({"event_type":"book","asset_id":token,
+               "bids":[{"price":bid,"size":"10"}],"asks":[{"price":ask,"size":"10"}]})
+    }
+
+    #[test]
+    fn crossed_snapshot_drops_pending_until_valid_snapshot() {
+        let mut sim = opening("always_up");
+        assert_eq!(sim.pending.len(), 1);
+        sim.update(&poly(1000.55, snapshot("U", "0.41", "0.40"))).unwrap();
+        assert!(sim.pending.is_empty());
+        assert_eq!(sim.exclusions.dropped_orders, 1);
+        assert!(!sim.windows[&1000].up.initialized);
+        assert_eq!(sim.windows[&1000].down.best_bid(), Some(0.58));
+        sim.update(&poly(1001.0, json!({"event_type":"price_change","price_changes":[
+            {"asset_id":"U","side":"BUY","price":"0.41","size":"0"},
+            {"asset_id":"D","side":"BUY","price":"0.59","size":"10"}
+        ]}))).unwrap();
+        assert_eq!(sim.exclusions.ignored_deltas, 1);
+        assert_eq!(sim.exclusions.missing_book, 1);
+        assert_eq!(sim.windows[&1000].down.best_bid(), Some(0.59));
+        assert!(sim.windows[&1000].up.asks.is_empty());
+        assert!(sim.pending.is_empty());
+        assert!(sim.paper.fills.is_empty());
+        sim.update(&poly(1002.0, snapshot("U", "0.38", "0.45"))).unwrap();
+        sim.update(&ticker(1002.2, 70_000.0)).unwrap();
+        assert_eq!(sim.paper.fills.len(), 1);
+        assert_eq!(sim.paper.fills[0].avg_price, 0.45);
+        let report = sim.finish().unwrap();
+        assert!(report.row().contains("crossed_books=1"));
+        assert_eq!(serde_json::to_value(report.exclusions).unwrap()["crossed_books"], 1);
+    }
+
+    #[test]
+    fn crossed_batch_drops_maker_before_recovery_and_trade() {
+        let mut sim = opening("fair_value_maker");
+        assert_eq!(sim.resting.len(), 1);
+        // Two changes to one outcome, ending at bid == ask. Even recovery
+        // within the same message must not resurrect the old Up bid.
+        sim.update(&poly(1000.7, json!([
+            {"event_type":"price_change","price_changes":[
+                {"asset_id":"D","side":"BUY","price":"0.60","size":"10"},
+                {"asset_id":"D","side":"BUY","price":"0.62","size":"10"}]},
+            snapshot("D", "0.58", "0.62"),
+            {"event_type":"last_trade_price","asset_id":"D","side":"BUY","price":"0.62","size":"5"}
+        ]))).unwrap();
+        assert!(sim.windows[&1000].ready());
+        assert!(sim.resting.is_empty());
+        assert!(sim.paper.fills.is_empty());
+        assert_eq!(sim.exclusions.dropped_orders, 1);
+        assert!(sim.finish().unwrap().row().contains("crossed_books=1"));
+    }
+
+    #[test]
+    fn transient_cross_and_cross_in_another_market_preserve_orders() {
+        for strategy in ["always_up", "fair_value_maker"] {
+            let mut sim = opening(strategy);
+            sim.update(&ev(1000.51, 21, Kind::Other("market".into(), json!({
+                "start":1300,"end":1600,"up_token":"X","down_token":"Y"
+            })))).unwrap();
+            sim.update(&poly(1000.55, json!([
+                snapshot("X", "0.40", "0.40"),
+                {"event_type":"price_change","price_changes":[
+                    {"asset_id":"U","side":"SELL","price":"0.37","size":"10"},
+                    {"asset_id":"U","side":"SELL","price":"0.37","size":"0"}]}
+            ]))).unwrap();
+            assert!(!sim.windows[&1300].up.initialized);
+            assert!(sim.windows[&1000].ready());
+            assert_eq!(sim.exclusions.dropped_orders, 0);
+            sim.update(&poly(1000.7, json!({"event_type":"last_trade_price","asset_id":"U",
+                "side":"SELL","price":"0.38","size":"5"}))).unwrap();
+            assert_eq!(sim.paper.fills.len(), 1);
+            assert!(sim.finish().unwrap().row().contains("crossed_books=1"));
+        }
+    }
+
+    #[test]
+    fn arrival_uses_valid_pre_event_depth() {
+        let mut sim = opening("always_up");
+        sim.update(&poly(1000.6, json!({"event_type":"price_change","price_changes":[
+            {"asset_id":"U","side":"SELL","price":"0.37","size":"10"}
+        ]}))).unwrap();
+        assert_eq!(sim.paper.fills.len(), 1);
+        assert_eq!(sim.paper.fills[0].avg_price, 0.40);
+        assert!(!sim.windows[&1000].ready());
+    }
+
     #[test]
     fn pongs_do_not_refresh_spot_or_invalidate_quiet_books() {
         let mut sim = opening("always_up");
@@ -988,6 +1079,7 @@ mod tests {
     fn malformed_inputs_abort_before_arrivals() {
         for (conn, raw) in [
             (POLY_WS_CONN, "{"),
+            (POLY_WS_CONN, r#"{"event_type":"book","asset_id":"U","bids":[{"price":"0.5","size":"1"},{"price":"0.5","size":"2"}],"asks":[{"price":"0.4","size":"1"}]}"#),
             (POLY_WS_CONN, r#"{"event_type":"book","asset_id":"U","asks":[]}"#),
             (POLY_WS_CONN, r#"{"event_type":"price_change","price_changes":[{"asset_id":"U","side":"BUY","price":"2","size":"4"}]}"#),
             (COINBASE_CONN, r#"{"type":"ticker","best_bid":"NaN","best_ask":"1"}"#),
