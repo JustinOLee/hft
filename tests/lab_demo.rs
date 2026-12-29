@@ -37,3 +37,42 @@ fn audit_declares_legacy_limits_and_identifies_raw_inputs() {
     assert_eq!(manifest["sources"][0]["sha256"],
                "462e8aa5eae99361d0f59a4620548a1804d3b5e54d2bda1d293e73afad0d43ab");
 }
+
+#[test]
+fn recovered_prefix_counts_cross_and_resumes_only_after_snapshot() {
+    use serde_json::{json, Value};
+    use std::fs;
+
+    // Replace the demo disconnect with a locked Up book 50 ms before arrival.
+    // Down stays usable. A fresh Up snapshot alone suffices at t=1202.
+    let dir = std::env::temp_dir().join(format!("hft-recovered-cross-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::copy("lab/demo/coinbase.log", dir.join("coinbase.log")).unwrap();
+    let mut records: Vec<Value> = include_str!("../lab/demo/polymarket.log")
+        .lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let change = json!({"event_type":"price_change", "price_changes":[
+        {"asset_id":"U", "side":"SELL", "price":"0.38", "size":"10"}
+    ]});
+    records[2] = json!({"ts":1200050000000u64, "conn":20, "kind":"ws_in", "data":change.to_string()});
+    let mut data = records.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+    data.push_str("\n{\"ts\":");
+    fs::write(dir.join("polymarket.log"), data).unwrap();
+
+    let result = Command::new(env!("CARGO_BIN_EXE_hft"))
+        .args(["lab", "backtest", "--allow-incomplete"])
+        .arg(&dir)
+        .arg("lab/demo/config.json")
+        .env_remove("LAB_FIRST_WINDOW")
+        .env_remove("LAB_LAST_WINDOW")
+        .output()
+        .unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let report = String::from_utf8(result.stdout).unwrap();
+    assert!(report.to_lowercase().contains("incomplete"), "{report}");
+    let row = report.lines().find(|s| s.starts_with("synthetic ")).unwrap();
+    for expected in ["crossed_books=1", "missing_book=1", "ignored_deltas=1", "dropped_orders=1"] {
+        assert!(row.split([' ', ')', ',']).any(|field| field == expected), "{row}");
+    }
+    assert_eq!(row.split_whitespace().nth(2), Some("1"));
+}

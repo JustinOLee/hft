@@ -81,7 +81,8 @@ the coordinator. Continue independent read-only investigation where useful.
 
 ## Worktrees and coordination
 
-Use one isolated worktree and `codex/` branch per implementation assignment.
+Use one isolated worktree and branch per implementation assignment. Prefix the
+branch with the tool doing the work, such as `codex/` or `claude/`.
 Reuse a suitable assigned worktree; do not assume an existing checkout is idle.
 The coordinator records ownership and provides the exact starting revision.
 
@@ -95,8 +96,10 @@ Workers return focused commits for review. Push assigned branches when requested
 or required by the agreed workflow. Do not independently merge into `main`,
 rewrite shared history, or cherry-pick another worker's unfinished changes.
 The coordinator integrates reviewed work sequentially and validates the combined
-result. Record completed work and limitations in the assigned ticket; leave
-unrelated backlog reprioritization to the coordinator.
+result. Workers report completed work and limitations in their handoff, and edit
+the ticket only if it is in their owned files. The coordinator records the outcome
+in the ticket and updates shared docs. Leave unrelated backlog reprioritization to
+the coordinator.
 
 ## Discovery, research, and platform handoffs
 

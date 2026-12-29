@@ -11,12 +11,33 @@ The session start declares the expected feeds and `feed_schema=1`. The
 terminal marker is metadata only. Exchange payloads and receipt timestamps
 stay separate. Core and BRTI recordings keep their existing formats.
 
-Replay rejects truncated gzip or JSONL, missing terminal markers in versioned
+Strict replay rejects truncated gzip or JSONL, missing terminal markers in versioned
 streams, gaps, mixed versions, empty files, regressing local timestamps,
 duplicate streams, and missing declared feeds. Legacy complete lines remain
 readable with an explicit warning. Older recordings have no proof of a clean
 stop. Interrupted recordings must be preserved separately for investigation.
 No salvage or migration rewrites source files.
+
+## Prefix recovery
+
+Only `lab audit`, `lab backtest` and `lab export` accept
+`--allow-incomplete`. Pass it after the subcommand. For an interrupted
+source, use only complete, validated records. Replay stops at the earliest
+affected source's last good event time so that later observations from other
+feeds cannot trade against a frozen book. Source coverage can extend past
+the replay cutoff. Preserve the original bytes and review the cutoff and
+source reasons in the audit before comparing runs.
+
+A recovered run reports `incomplete` in the audit, warns on stderr, and labels
+the backtest summary. CSV columns remain unchanged. Keep stderr and the audit
+with an export. Discard partial output if the command fails. The flag does not
+repair bad checksums, missing declared feeds, malformed complete records,
+empty sources, sequence gaps or timestamp regressions. Legacy logs ending
+cleanly on a record boundary can still lack evidence of a normal shutdown.
+
+Official market results recorded after the cutoff are not applied, even from an
+intact feed. Those markets use the price-based estimate or stay unsettled, so
+check the official-result count before using profit figures.
 
 ## Reproduction and retention
 

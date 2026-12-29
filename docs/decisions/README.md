@@ -7,8 +7,8 @@ reverse. Read the ones your ticket names, not all of them.
 | --- | --- | --- |
 | [001](001-deterministic-event-replay.md) | State machines depend only on recorded events | Accepted, in use |
 | [002](002-rust-and-python-responsibilities.md) | Rust runs the event path; Python does research | Accepted, in use |
-| [003](003-market-data-freshness.md) | Untrusted market data is excluded, not reused | Accepted; lab part in PR #2 |
-| [004](004-recording-integrity.md) | Recordings are kept unmodified and must show their gaps | Accepted; checks in PR #2 |
+| [003](003-market-data-freshness.md) | Untrusted market data is excluded, not reused | Accepted, in use |
+| [004](004-recording-integrity.md) | Recordings are kept unmodified and must show their gaps | Accepted, in use |
 | [005](005-settlement-assumptions.md) | Settlement rules are tested assumptions | Accepted, evidence still open |
 
 Records 001–005 were written on 2026-12-29 from code, tickets, and research notes.

@@ -20,3 +20,17 @@ Scope and acceptance in the [backlog](../PLATFORM_BACKLOG.md#p-01--per-source-fr
   pre-snapshot delta, fresh recovery, stale mean, pongs, maker and taker
   gaps. Use `cargo test --locked --offline lab::sim` for focused replay.
   Input schema unchanged. Malformed payload validation belongs to P-02.
+
+## Crossed outcome books
+
+A best bid equal to or higher than the best ask after a complete snapshot
+or change batch increments `crossed_books` and clears that outcome's book.
+Deltas cannot restore it. Skip decisions and drop outstanding simulated
+orders in the affected window until both outcomes have valid snapshots.
+A temporary cross resolved within the same change batch is harmless.
+Malformed prices, sizes, and other schema errors still abort replay.
+
+Check `dropped_orders` before interpreting maker results. A real order may
+remain exposed and fill adversely during a gap. Replay cannot observe that
+counterfactual. Rerun comparison strategies on the same recording, revision
+and validity rules before comparing against historical results.

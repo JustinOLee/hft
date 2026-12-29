@@ -40,3 +40,22 @@ cargo run --locked --offline -- lab audit lab/demo lab/demo/config.json
 The demo uses the legacy format, so expect `legacy_unverified`. The
 [session integrity guide](docs/tickets/P-06-integrity.md) covers sequence
 checks, manifest fields, compatibility and private retention.
+
+## Interrupted lab recordings
+
+On Linux and macOS, press Ctrl-C once and wait for the lab recorder to exit.
+It asks feed workers to stop and finalize their files. An outstanding network
+call may delay shutdown. A second Ctrl-C quits at once and leaves files cut off. Stopping early can leave outcomes unresolved.
+
+Use strict replay first. For an older or abruptly interrupted session with a
+truncated tail, preserve the original and explicitly request prefix recovery.
+For example, with `DIR` set to the recording directory, run these offline:
+
+```sh
+cargo run --locked --offline -- lab audit --allow-incomplete "$DIR" lab/demo/config.json
+cargo run --locked --offline -- lab backtest --allow-incomplete "$DIR" lab/demo/config.json
+```
+
+Use the study's actual config for analysis. Keep the audit beside any recovered
+results. See the [recovery rules](docs/tickets/P-06-integrity.md#prefix-recovery)
+for cutoffs, warnings, and errors that still stop replay.

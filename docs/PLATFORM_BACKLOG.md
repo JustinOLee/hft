@@ -41,7 +41,7 @@ or report engine. It does not mean supporting every asset class or venue upfront
 | Core state | Connection state, fixed-point books, sequence-gap resync, order status including pending/unknown, place/cancel exercise | Fill messages are printed; this is not complete portfolio accounting |
 | Event recording/replay | JSON events, logged outgoing actions, file-backed event interfaces, deterministic state transitions, action comparison | Replay action comparison permits a logged prefix; not a strict proof all actions were dispatched |
 | Lab recording | Coinbase and Kraken spot tickers, Polymarket BTC five-minute market discovery/books, outcome polling, gzip logs, connection watchdog | Fixed market family; rollover reconnects cause gaps; liveness is not price freshness |
-| Lab replay | Stable merge of per-feed logs; multiple configurations share a parse pass | Assumes each file is ordered; no complete session integrity/quality report |
+| Lab replay | Stable merge of per-feed logs; multiple configurations share a parse pass | Strict time and sequence checks, opt-in recovery for cut-off tails, legacy completeness unverified |
 | Models and decisions | Point/average probability models, EWMA volatility, selectable spot source, `none`, `always_up`, fair-value taker/maker | Binary BTC assumptions embedded in simulator and strategy view |
 | Paper execution | Delayed taker orders walking asks, cash limits, approximate maker fills/cancels, fees, settlement | Buy-only intents, reusable recorded depth, simplified priority, no full pending-exposure reservation |
 | Evaluation | P&L/fee/fill summary, Brier scores, per-evaluation CSV, Python history analysis and train/test sweeps | Cash settles at end of replay; proxy outcomes can enter results; no complete durable run artifact |
@@ -100,7 +100,12 @@ Next research questions include whether price responses persist across independe
 markets and how K1–K6 change under BRTI. Verify the timing of each historical
 input before using it for prediction. A settlement reconstruction may use
 information that was unavailable to a trader. Retain P-01 and P-02 as separate
-reliability work, including reanalysis of s3 after the spot freshness change.
+reliability work. Reanalyze s3 only if retained inputs become available.
+[Audit the prefix](tickets/P-06-integrity.md#prefix-recovery) if the recording
+is cut off. Rerun historical baselines with the same eligibility rules.
+The BRTI recorder still writes plain logs and the diagnostic excludes quotes
+older than one second. Track compression and quote-age sensitivity separately
+from the lab recorder fixes in [PR #2](tickets/PR-2-revisions.md).
 
 ## P0 — establish trustworthy inputs and results
 
