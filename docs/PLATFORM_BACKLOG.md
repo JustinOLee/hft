@@ -207,6 +207,7 @@ Dependencies: P-02; connect P-01/P-03 diagnostics as they land.
 ## P1 — make the foundation reusable
 
 ### P-07 — Offline demonstration and repeatable development checks (M)
+[P-07a synthetic lab demo](tickets/P-07a-demo.md) available offline.
 
 Work: add a small redistributable/synthetic event recording with known expected
 behavior, a root README, documented Rust/Python setup, and CI for offline tests.

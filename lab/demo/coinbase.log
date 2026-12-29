@@ -1,0 +1,1 @@
+{"ts":1200000000000,"conn":10,"kind":"ws_in","data":"{\"type\":\"ticker\",\"best_bid\":\"9999\",\"best_ask\":\"10001\"}"}

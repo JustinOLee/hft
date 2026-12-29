@@ -1,0 +1,10 @@
+{
+  "name": "synthetic",
+  "strategy": "always_up",
+  "model": "point",
+  "shares": 10,
+  "fee_rate": 0.05,
+  "latency_ms": 100,
+  "max_spot_age_ms": 5000,
+  "eval_ms": 1000
+}
