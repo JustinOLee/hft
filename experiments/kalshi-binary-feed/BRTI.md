@@ -131,3 +131,21 @@ input fingerprint is SHA-256 of concatenated files in filename order
 (aligned.csv, brti.log, eight history*.json, live-hour-final.json, settled.json)
 `a591c09dc593f5ab073373a08ddfb8ba7837d58ae86663fddf47e6eb4116a4a4`.
 Keep the 19 UTC response separate from the eight historical sample files.
+
+## Offline correction after QR-001 review
+
+The original response diagnostic at `4c1f8c2` omitted the first price and
+gave the current price one extra weight. For the candidate interval [T−60,T),
+at second i after T−60 the corrected diagnostic sums observations 0 through i
+and fills only 59−i future slots with price i. It ignores the published running
+field. The next quote determines response only. The 58 cutoffs are unchanged.
+
+Use a complete aligned minute in receipt order. Missing, duplicate or reordered
+seconds and regressing receipts invalidate the run. A stale or missing quote
+excludes its adjacent pairs while the index tick still contributes to later
+projections. This diagnostic compares unrounded projections with the strike
+and skips ties. It does not establish the exchange grid or payout rule.
+
+The original pilot inputs were deleted. The fingerprint above documents their
+provenance but cannot restore them. No corrected empirical run is claimed.
+The zero eligible pairs in the pilot give no evidence of a directional response.

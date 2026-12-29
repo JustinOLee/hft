@@ -9,14 +9,33 @@ NS = 1_000_000_000
 
 def pairs(rows, close_ms):
     """Use the following observed tick as horizon. Exclude close and ties in local time."""
-    ticks = {int(r["source_ms"]): r for r in rows}
+    # A complete diagnostic needs the last pre-close tick for its final
+    # response. Validate coverage independently of quote-pair exclusions.
+    start = close_ms - 60_000
+    ticks = []
+    prices = []
+    for row in rows:
+        t = int(row["source_ms"])
+        if not start <= t < close_ms:
+            continue
+        if t != start + len(ticks) * 1000:
+            raise ValueError("missing, duplicate or out-of-order settlement tick")
+        if ticks and int(row["local_ns"]) < int(ticks[-1]["local_ns"]):
+            raise ValueError("regressing receipt time")
+        price = Decimal(row["price"])
+        if not price.is_finite() or price <= 0:
+            raise ValueError("invalid settlement price")
+        ticks.append(row)
+        prices.append(price)
+    if len(ticks) != 60:
+        raise ValueError("incomplete settlement minute")
+
+    # The published running field omits the opening tick. Sum [T-60,t]
+    # directly, even when an intermediate tick has no usable quote.
+    total = prices[0]
     for i in range(1, 59):
-        t = close_ms - (60 - i) * 1000
-        a, b = ticks.get(t), ticks.get(t + 1000)
-        if not a or not b or int(a["count"]) != i or int(b["count"]) != i + 1:
-            continue
-        if not a["running"] or not b["running"]:
-            continue
+        total += prices[i]
+        a, b = ticks[i], ticks[i + 1]
         interval = int(b["local_ns"]) - int(a["local_ns"])
         if not NS // 2 <= interval <= 3 * NS // 2:
             continue
@@ -24,9 +43,7 @@ def pairs(rows, close_ms):
                    0 < int(r["local_ns"]) - int(r["book_ns"]) <= NS and
                    Decimal(r["bid"]) < Decimal(r["ask"]) for r in (a, b)):
             continue
-        # A simple conditional projection: remaining whole seconds at current spot.
-        # Only observations from tick i enter the signal.
-        projection = (Decimal(a["running"]) * i + Decimal(a["price"]) * (60 - i)) / 60
+        projection = (total + prices[i] * (59 - i)) / 60
         yield projection, a, b, interval
 
 

@@ -187,3 +187,15 @@ evidence to replace the production path.
   support using same-time BRTI observations and testing the trailing average.
   No two-sided final-minute observations qualified. Retain compressed raw books
   for the next multi-close study. E-01b–d remain deferred.
+- 2026-12-29, E-01a offline correction from `4c1f8c2` on
+  `codex/e01-projection`. QR-001 identified the omitted opening sample.
+  [Corrected diagnostic and limits](../../experiments/kalshi-binary-feed/BRTI.md#offline-correction-after-qr-001-review).
+  Run `python3 -B -m unittest discover -s research -p test_brti.py` (7 passed).
+  Additional check against Quant's Stage A reference at `d67ee8d` on Python
+  3.12.3 ARM64 matched all 58 cutoffs for synthetic cents
+  `10500 + (13*i*i) % 457`, i=0..59, synchronized whole-second receipts.
+  Recorder review found separate read-only subscriptions and explicit end
+  markers. Startup can outlast the duration, raw books are uncompressed and
+  successful capture alone cannot certify final-minute coverage. Defer new
+  collection pending retention planning and a separate assignment. Recovery
+  closed by QR-001 after pilot deletion. No live access or venue-rule change.

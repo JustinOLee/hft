@@ -52,14 +52,35 @@ class CaptureTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "time gap"):
             list(index_rows([tick(1000), tick(3000)]))
 
-    def test_projection_and_stale_quote_exclusion(self):
-        a = dict(source_ms=841000, local_ns=1_000_000_000, book_ns=900_000_000,
-                 bid="0.31", ask="0.33", running="100", price="100", count=1)
-        b = dict(a, source_ms=842000, local_ns=2_000_000_000, book_ns=1_900_000_000,
-                 price="200", running="150", count=2)
-        self.assertEqual(list(pairs([a, b], 900000))[0][0], 100)
-        b["book_ns"] = 500_000_000
-        self.assertEqual(list(pairs([a, b], 900000)), [])
+    def minute(self):
+        return [dict(source_ms=840000+i*1000, local_ns=(i+1)*10**9,
+                     book_ns=(i+1)*10**9-10**6, bid="0.31", ask="0.33",
+                     price="100" if i else "160", running="100", count=i)
+                for i in range(60)]
+
+    def test_projection_includes_open_and_excludes_close(self):
+        rows = self.minute()
+        rows.append(dict(rows[-1], source_ms=900000, price="900"))
+        self.assertEqual([p for p, *_ in pairs(rows, 900000)], [101]*58)
+        rows[2]["price"] = "220"
+        rows[2]["book_ns"] = 1
+        result = list(pairs(rows, 900000))
+        self.assertEqual(len(result), 56)
+        self.assertEqual(result[0][0], 103)  # stale quote, still a valid index price
+
+    def test_future_price_cannot_change_signal(self):
+        rows = self.minute()
+        rows[2]["price"] = "220"
+        rows[-1]["price"] = "800"
+        values = [p for p, *_ in pairs(rows, 900000)]
+        self.assertEqual(values, [101, 217] + [103]*56)
+
+    def test_bad_projection_inputs(self):
+        rows = self.minute()
+        for bad in [rows[1:], rows[:-1], rows[:7]+rows[8:], rows[:7]+rows[6:],
+                    rows[:8]+[dict(rows[8], local_ns=1)]+rows[9:]]:
+            with self.assertRaises(ValueError):
+                list(pairs(bad, 900000))
 
     def test_half_open_history_and_missing_second(self):
         with tempfile.TemporaryDirectory() as tmp:
