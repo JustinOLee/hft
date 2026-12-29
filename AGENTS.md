@@ -19,6 +19,23 @@ it does not expand an offline experiment into live trading.
 Direct user instructions take precedence over this file. Follow any more local
 `AGENTS.md` instructions for files you touch.
 
+## Reading order
+
+Read only what your ticket needs. Managers name the relevant sections.
+
+1. This file, then your assigned ticket.
+2. The parts of [Architecture](docs/ARCHITECTURE.md) covering your subsystem.
+3. The [decision records](docs/decisions/README.md) your change could affect.
+4. The source, tests, and fixtures the ticket names. Code settles disagreements.
+5. Linked handoffs and dependencies.
+
+Managers, and anyone without a ticket, should start with
+[Platform state](docs/PLATFORM_STATE.md). A ticket is ready to assign when an agent
+with only the repository and that ticket could finish, verify, and return the work.
+
+If your change makes one of these pages wrong, fix it in the same change. If the
+page is outside your assignment, report it in your handoff.
+
 ## Start from an assignment
 
 Managers default to assigning implementation to specialized agents through
@@ -47,6 +64,9 @@ the coordinator. Continue independent read-only investigation where useful.
 ## Repository map
 
 - `quant/`: Quantitative Research records and reference calculations where present.
+- `docs/ARCHITECTURE.md`: how the code fits together and where to extend it.
+- `docs/PLATFORM_STATE.md`: what works, known defects, and pending reviews.
+- `docs/decisions/`: why major engineering choices were made.
 - `docs/PLATFORM_BACKLOG.md`: priorities, capability inventory, and dependencies.
 - `docs/tickets/`: bounded assignments and stage-specific completion criteria.
 - `src/main.rs`, `src/sm.rs`, `src/reactor.rs`: core CLI, state, and networking.
