@@ -100,3 +100,23 @@ good, it becomes a new question for new data, because many slices will be examin
 - Entering only when a same-direction trade follows may favour moments with stock left.
 - Large traders watch the exchanges behind the index and may move before it does.
 - Regular changes in who trades here can make December unlike January.
+
+## Clarifications made before any real result was seen, 2026-12-30
+
+From the review of the analysis code (`e2cae88`), which had run on synthetic data only.
+
+1. **Overlapping rules.** An interval such as [0.1, 0.4] cents is above zero and below
+   0.5. That counts as *not worth pursuing*: a real effect, too small to matter.
+2. **Bid and ask mix.** The average later price is flattered if most later trades are on
+   our side. "Promising" therefore also needs the side-balanced markout to have a lower
+   bound above zero.
+3. **M3's slope is not evidence.** Prices bouncing between bid and ask produce a positive
+   slope with no lag at all. It is reported, not interpreted.
+4. **M1 shares before the event** are distorted by how events are picked. Negative or
+   small shares are not a finding. The correlation by lag is the main timing measure.
+5. **Shared clock.** An error of a few hundred milliseconds between index labels and
+   trade times would look like an edge, and the 7 s placebo would miss it. The live
+   recordings test this: they carry index label, Kalshi receipt time, book time, and our
+   own receipt time together.
+6. **Ties.** An average equal to the strike settles YES (`greater_or_equal` in the market
+   data), with the average rounded to cents.
