@@ -4,6 +4,11 @@
 //! wanting to buy) and asks (people wanting to sell). Prices are dollars
 //! from 0.00 to 1.00, sizes are shares. We store prices as integers in
 //! thousandths of a dollar so they can be exact map keys.
+//!
+//! `bids` and `asks` are the RECORDED book: what the venue showed. Our paper
+//! purchases never change it. Instead we remember how much we have `taken`
+//! from each ask level, and the "available" methods subtract that, so the
+//! same shares cannot be bought twice.
 
 use std::collections::BTreeMap;
 
@@ -19,11 +24,20 @@ pub fn to_price(t: Ticks) -> f64 {
     t as f64 / 1000.0
 }
 
+/// A size in whole hundredths of a share, the unit we trade in, rounded down.
+/// The small allowance forgives float error: 0.29 * 100 is 28.999999999999996.
+pub fn to_cents(shares: f64) -> i64 {
+    (shares * 100.0 + 1e-6).floor() as i64
+}
+
 #[derive(Default, Debug, Clone)]
 pub struct PmBook {
     pub initialized: bool,
     pub bids: BTreeMap<Ticks, f64>,
     pub asks: BTreeMap<Ticks, f64>,
+    /// Hundredths of a share we have bought at each ask price. Whole numbers,
+    /// so no float residue can leave a sliver to buy.
+    taken: BTreeMap<Ticks, i64>,
 }
 
 fn num(v: &Value) -> Option<f64> {
@@ -72,8 +86,59 @@ impl PmBook {
         self.asks.keys().next().map(|&t| to_price(t))
     }
 
-    pub fn best_ask_size(&self) -> f64 {
-        self.asks.values().next().copied().unwrap_or(0.0)
+    /// The cheapest ask we can still buy from, and how many shares of it.
+    /// This is what a strategy sees: after a real purchase the shares would be
+    /// gone. `best_ask`, `mid` and `is_crossed` stay on the recorded book.
+    pub fn best_available_ask(&self) -> Option<(f64, f64)> {
+        self.available_asks().next().map(|(t, n)| (to_price(t), n as f64 / 100.0))
+    }
+
+    /// Forget the recorded book (after a gap or a crossed book) until the next
+    /// snapshot. What we have taken stays: a gap must not hand it back.
+    pub fn reset(&mut self) {
+        self.initialized = false;
+        self.bids.clear();
+        self.asks.clear();
+    }
+
+    /// Hundredths of a share still for sale to us at one ask price.
+    fn available_cents(&self, t: Ticks, recorded: f64) -> i64 {
+        (to_cents(recorded) - self.taken.get(&t).copied().unwrap_or(0)).max(0)
+    }
+
+    /// Ask levels we can still buy from, cheapest first: (price, hundredths of
+    /// a share). Used-up levels (and ones under a hundredth) are left out.
+    pub fn available_asks(&self) -> impl Iterator<Item = (Ticks, i64)> + '_ {
+        self.asks.iter()
+            .map(|(&t, &size)| (t, self.available_cents(t, size)))
+            .filter(|&(_, n)| n > 0)
+    }
+
+    /// Remember that we bought `cents` hundredths of a share at `t`.
+    pub fn take(&mut self, t: Ticks, cents: i64) {
+        if cents > 0 {
+            *self.taken.entry(t).or_default() += cents;
+        }
+    }
+
+    /// Apply the refresh rule after a message that left the book valid: we
+    /// can't have taken more than a level now shows, and a level that is gone
+    /// is forgotten. So growth adds only the new shares, and a shrinking level
+    /// is assumed to have lost other people's shares first.
+    ///
+    /// Not part of `apply_*`, so that a book about to be rejected as crossed
+    /// changes nothing, and nor does a level removed and restored within one
+    /// message.
+    pub fn refresh_taken(&mut self) {
+        if !self.initialized {
+            return;
+        }
+        let asks = &self.asks;
+        self.taken.retain(|t, taken| {
+            let Some(&size) = asks.get(t) else { return false };
+            *taken = (*taken).min(to_cents(size));
+            *taken > 0
+        });
     }
 
     /// Best bid at or above best ask. A real exchange would have matched
@@ -99,10 +164,58 @@ mod tests {
             "bids": [{"price": "0.48", "size": "10"}, {"price": "0.47", "size": "5"}],
             "asks": [{"price": "0.52", "size": "7"}],
         }));
-        assert_eq!((b.best_bid(), b.best_ask(), b.best_ask_size()), (Some(0.48), Some(0.52), 7.0));
+        assert_eq!((b.best_bid(), b.best_ask(), b.best_available_ask()), (Some(0.48), Some(0.52), Some((0.52, 7.0))));
         b.apply_change(&json!({"price": "0.50", "size": "3", "side": "SELL"}));
         b.apply_change(&json!({"price": "0.48", "size": "0", "side": "BUY"}));
         assert_eq!((b.best_bid(), b.best_ask()), (Some(0.47), Some(0.50)));
         assert_eq!(b.mid(), Some(0.485));
+    }
+
+    fn asks(levels: &[(&str, &str)]) -> Value {
+        let asks: Vec<_> = levels.iter().map(|(p, s)| json!({"price": p, "size": s})).collect();
+        json!({"bids": [], "asks": asks})
+    }
+
+    /// P-05a AC2, AC3, AC4: how `taken` follows the recorded size.
+    #[test]
+    fn taken_follows_the_recorded_size() {
+        let mut b = PmBook::default();
+        let set = |b: &mut PmBook, size: &str| {
+            b.apply_change(&json!({"price": "0.40", "size": size, "side": "SELL"}));
+            b.refresh_taken();
+            b.best_available_ask().map_or(0.0, |(_, n)| n)
+        };
+        b.apply_snapshot(&asks(&[("0.40", "10")]));
+        b.take(400, 1000);
+        assert_eq!(b.best_available_ask(), None);
+        assert_eq!(b.best_ask(), Some(0.40)); // the recorded book is untouched
+        assert_eq!(set(&mut b, "25"), 15.0); // grows: only the new shares
+
+        b = PmBook::default();
+        b.apply_snapshot(&asks(&[("0.40", "100")]));
+        b.take(400, 3000);
+        assert_eq!(set(&mut b, "50"), 20.0); // shrinks: others' shares went first
+        assert_eq!(set(&mut b, "20"), 0.0); // below what we took: taken = 20
+        assert_eq!(set(&mut b, "25"), 5.0);
+        assert_eq!(set(&mut b, "0"), 0.0); // disappears
+        assert_eq!(set(&mut b, "10"), 10.0); // and returns as new
+
+        // The same through snapshots, one without the level.
+        b.take(400, 1000);
+        for (levels, left) in [(&[("0.50", "1")][..], 1.0), (&[("0.40", "10")][..], 10.0)] {
+            b.apply_snapshot(&asks(levels));
+            b.refresh_taken();
+            assert_eq!(b.best_available_ask().unwrap().1, left);
+        }
+    }
+
+    #[test]
+    fn float_residue_leaves_nothing_to_buy() {
+        let mut b = PmBook::default();
+        // 0.29 * 100 is just under 29 in floating point.
+        b.apply_snapshot(&asks(&[("0.40", "0.29"), ("0.41", "0.005"), ("0.42", "0.3")]));
+        assert_eq!(b.best_available_ask(), Some((0.40, 0.29)));
+        b.take(400, 29);
+        assert_eq!(b.best_available_ask(), Some((0.42, 0.3))); // dust is skipped
     }
 }
