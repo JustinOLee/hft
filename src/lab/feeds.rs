@@ -58,9 +58,9 @@ pub const ALL_FEEDS: &[&str] = &["coinbase", "kraken", "polymarket"];
 // is safe to do inside a signal handler.
 //
 // An in-flight blocking call must return before its worker can see the flag.
-// WebSocket reads time out after 1 s, but DNS, TCP connect, TLS and WebSocket
-// handshakes, HTTP requests and socket writes have no timeout of ours, so a
-// silent server can hold a worker indefinitely. A second Ctrl-C, or a second
+// WebSocket reads time out after 1 s, and connecting, TLS handshakes and HTTP
+// requests have limits of 10 to 30 s (net.rs). DNS, the WebSocket upgrade and
+// WebSocket writes have none, so a silent server can still hold a worker. A second Ctrl-C, or a second
 // SIGTERM, therefore kills the process (SA_RESETHAND), leaving any unfinished
 // log without its feed_end and gzip trailer. SIGHUP never does: closing one
 // terminal can deliver it twice, from the kernel and from the shell.

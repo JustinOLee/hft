@@ -176,16 +176,17 @@ best YES ask = $1 − best NO bid.
 
 ## Known limits of the design
 
-- The core's threads communicate through a file. If the network thread stops,
-  the reader can wait forever (P-11).
+- The core's threads communicate through a file. If either thread fails, `live` stops
+  with an error. Orders already handed to the network thread may still be sent, and
+  nothing is canceled: check the exchange (L-01).
 - The core prints fills but keeps no positions, and does not see orders left
   open by an earlier run (L-01). It has no central risk limits (L-02).
 - The lab is built around five-minute BTC Up/Down markets (P-09, P-12).
 - Paper orders use up the depth they buy, but maker fills assume first place in line (P-05).
 - Lab money is floating point (P-04).
 - Binary WebSocket messages are logged as a length only.
-- In `net.rs` and `http.rs`, DNS, connecting, handshakes, requests, and writes have
-  no timeout. A silent server can hold a lab recorder thread, so a second Ctrl-C
-  or SIGTERM force-quits. SIGKILL and power loss still cut a recording off.
+- Blocking connections have time limits (`net.rs`), except DNS and the lab's WebSocket
+  upgrade and writes. A silent server can still hold a lab recorder thread there, so a
+  second Ctrl-C or SIGTERM force-quits. SIGKILL and power loss still cut a recording off.
 
 Ticket IDs refer to the [backlog](PLATFORM_BACKLOG.md).

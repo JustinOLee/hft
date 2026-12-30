@@ -73,3 +73,17 @@ wrong. If a safe design needs a file you do not own, stop and ask.
 
 Excluded: Ctrl-C and SIGTERM for `live`, deadlines inside the reactor for its own
 connections and orders (P-11c, L-03), canceling orders on exit, bounded queues.
+
+## Outcome, 2026-12-30
+
+Specialist commit `7c1a42d`. All criteria pass offline. Nothing was run against a live
+server. The manager reviewed the order path, reran the combined suite, and compared a
+synthetic replay with the build from before this sprint: identical.
+
+No code that builds, sends or retries orders changed. Two timing effects to know:
+
+- If the main thread fails, actions already handed over are now processed before the
+  network thread stops. Before, the process exit cut this off at a random point.
+- When a strategy finishes, the network thread stops at once. A REST request still
+  waiting behind another is not sent. The one current strategy finishes only after its
+  order is resolved; a future strategy must do the same (L-01).

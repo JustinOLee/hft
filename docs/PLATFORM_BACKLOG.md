@@ -274,11 +274,11 @@ Dependencies: P-01–P-09 and P-11.
 
 ### P-11 — Process lifecycle and recorder supervision (M)
 P-11a [clean stop on SIGTERM and SIGHUP](tickets/P-11a-shutdown-signals.md) done 2026-12-30 for the lab
-recorder. The core and network timeouts remain.
+recorder. P-11b [the core stops on failure, and connections have time limits](tickets/P-11b-core-exit.md)
+done 2026-12-30. Remaining: Ctrl-C for the core, deadlines inside the reactor, the lab's
+WebSocket upgrade, bounded queues, and session health results.
 
-Evidence: the core spawns the reactor without joining it; a stopped writer can
-leave the reader following forever. Shutdown uses a fixed sleep. Recorder errors
-retry but do not produce a full session health/completion result.
+Evidence: recorder errors retry but do not produce a full session health/completion result.
 
 Work: propagate worker failure, bound queues and waits, implement cooperative
 shutdown/flush/join, and report completion versus degraded/incomplete sessions.
