@@ -117,9 +117,12 @@ needs them. The lab's settings come from a separate config file.
 
 **In the lab**, each event is handled in this order:
 
-1. If a feed disconnected, discard its prices or books. Drop simulated orders if
-   the books were lost or the spot price is stale.
-2. Fill simulated orders whose delay has passed, using the book *before* this event.
+1. Play out what happened before this event, in time order: simulated orders and
+   cancels arriving, markets closing, and the spot price going stale, each at its own
+   time and on the books that earlier events left.
+2. If a feed disconnected, discard its prices or books, and drop simulated orders if
+   the books were lost. Then handle arrivals due at exactly this time, so a disconnect
+   beats an order arriving at the same instant.
 3. Apply the event to spot, book, market, or result. A crossed book is excluded
    until its next snapshot, and orders in that market are dropped. A market's first
    official result pays out its shares at once.
@@ -130,8 +133,8 @@ needs them. The lab's settings come from a separate config file.
 At the end, `finish` classifies each market as official, estimated, conflicting, or
 unknown, and keeps their money apart ([rules](tickets/P-03a-outcomes.md#definitions)).
 
-Nothing happens between events, so in a quiet period a due order waits for the
-next one.
+The strategy is asked only when an event comes, so a quiet period delays decisions. It
+does not delay orders already sent ([P-05b](tickets/P-05b-arrivals.md)).
 
 ## Offline ways to run it
 

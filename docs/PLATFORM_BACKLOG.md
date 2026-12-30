@@ -180,11 +180,12 @@ Dependencies: P-02, P-03.
 
 ### P-05 — Honest simulated execution and scheduling (L)
 
-P-05a [paper orders use up depth](tickets/P-05a-used-depth.md) done 2026-12-30.
+P-05a [paper orders use up depth](tickets/P-05a-used-depth.md) and P-05b
+[orders arrive at their own time](tickets/P-05b-arrivals.md) done 2026-12-30. Next: P-05c
+[hopeful and cautious resting orders](tickets/P-05c-queue-bounds.md).
 
 Evidence: maker fills assume favorable
-priority from price improvement and infer trades from public messages. Due orders
-execute at the next input event, which can change behavior across gaps/boundaries.
+priority from price improvement and infer trades from public messages.
 
 Work: define the simulation timeline and equal-time ordering; schedule arrivals
 and cancels explicitly. Track consumed hypothetical liquidity with a documented

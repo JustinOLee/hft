@@ -40,7 +40,7 @@ defect to fix ([research journal](RESEARCH.md)).
 | Discovery research packets | Works offline | `discovery/scripts/test-packet.sh` |
 | Automated checks on GitHub (CI) | Works; runs on every pull request | [First run](https://github.com/JustinOLee/hft/actions/runs/52695741258), 2026-12-30 |
 
-On 2026-12-30, 102 Rust tests and 24 Python tests passed on ARM64 Linux. All are
+On 2026-12-30, 146 Rust tests and 56 Python tests passed, on ARM64 and x86-64 Linux. All are
 offline and use synthetic data.
 
 ## Known correctness issues

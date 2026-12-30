@@ -89,3 +89,16 @@ is recorded, so an order can fill on it in between.
 
 Excluded: place in line and trade-message double counting (P-05c), random or varying
 latency, timer-driven evaluations, and any change to strategies.
+
+## Outcome, 2026-12-30
+
+Specialist commit `452c7d8`. All criteria pass. Cancels, takers and resting orders share
+one timeline, and spot going stale and markets closing apply at their own instants. Two
+existing tests changed because they expected a later event to undo an arrival, and one
+because it required its field to be last in the row. The manager reviewed the change and
+reran the combined suite. `late_orders` counts takers only.
+
+On the real 15-minute recording from 2026-12-30, five configs gave the same fills and
+profit with the build from before this sprint and with P-05a and P-05b. Its books were
+deep compared with 10-share orders. One short session does not show how often the fixes
+matter; larger orders and thin books are where to expect it.
