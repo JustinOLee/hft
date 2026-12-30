@@ -182,18 +182,25 @@ fn only_five_minute_btc_markets_are_accepted() {
     }
 }
 
-/// (confirmed, mismatched, without evidence), after checking the row agrees,
-/// the fee charged did not move and the warning appears only for a mismatch.
+fn fee_warnings(stderr: &str) -> usize {
+    stderr.lines().filter(|l| l.starts_with("warning:") && l.contains("fee")).count()
+}
+
+/// (confirmed, mismatched, without evidence), after checking that the row and
+/// the audit agree, and that each warns once, on stderr, only for a mismatch.
 fn evidence(s: &Session, extra: Value) -> (u64, u64, u64) {
     let (out, err) = s.run("backtest", extra.clone());
     let row = out.lines().find(|l| l.starts_with("run ")).unwrap();
-    let m = s.audit(extra);
+    let (audit_out, audit_err) = s.run("audit", extra);
+    // Parsing the whole of stdout shows no warning leaked into the manifest.
+    let m: Value = serde_json::from_str(&audit_out).unwrap();
     let count = |k: &str| m["fee_evidence"][k].as_u64().unwrap_or_else(|| panic!("no {k}: {m}"));
     let found = (count("confirmed"), count("mismatched"), count("without_evidence"));
     assert_eq!(named(row, "fee_mismatch"), found.1.to_string(), "{row}");
     assert_eq!(m["fee_mismatch"], found.1);
-    let warnings = err.lines().filter(|l| l.starts_with("warning:") && l.contains("fee")).count();
-    assert_eq!(warnings, usize::from(found.1 > 0), "{err}");
+    for stderr in [&err, &audit_err] {
+        assert_eq!(fee_warnings(stderr), usize::from(found.1 > 0), "{stderr}");
+    }
     found
 }
 

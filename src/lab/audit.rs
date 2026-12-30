@@ -47,6 +47,8 @@ pub(super) fn run(dir: &str, mut cfg: Config, allow_incomplete: bool) -> Result<
         files.push(json!({"coverage":c, "bytes":digest.0, "sha256":digest.1}));
     }
     let (_, binary) = fingerprint(&std::env::current_exe()?)?;
+    // Stderr, like the other modes: stdout is the manifest alone.
+    super::warn_fee_mismatch(report.fee_mismatch);
     let fees = cfg.fees()?;
     let assumptions = fees.describe(&cfg.model);
     // The resolved config shows the numbers charged, whoever supplied them.
