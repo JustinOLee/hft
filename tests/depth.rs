@@ -72,7 +72,9 @@ fn the_same_shares_cannot_be_bought_twice() {
     let row = out.lines().find(|l| l.starts_with("depth ")).unwrap();
     let money: Vec<_> = row.split_whitespace().take(4).collect();
     assert_eq!(money, ["depth", "+5.88", "1", "0.12"], "{row}");
-    assert!(row.ends_with(" depth_blocked=20.00"), "{row}");
+    let fields: Vec<_> = row.split_whitespace().collect();
+    assert!(fields.contains(&"depth_blocked=20.00"), "{row}");
+    assert!(fields.contains(&"late_orders=0"), "{row}");
     let audit: Value = serde_json::from_str(&s.run("audit")).unwrap();
     assert_eq!(audit["depth_blocked"], 20.0);
 }

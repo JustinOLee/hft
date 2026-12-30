@@ -5,11 +5,18 @@
 //! timestamp. So the same session + the same config gives the same result,
 //! every time, and two configs can be compared fairly on identical data.
 //!
-//! For each event:
-//!   1. invalidate disconnected sources, then fill any orders whose pretend delay (latency_ms) is over, using the
-//!      book as it is right now, before this event changes it
-//!   2. apply the event: spot price, order book, new market, or resolution
-//!   3. once per `eval_ms`, ask the strategy what it wants
+//! For each event at `now`:
+//!   1. play out everything that happened before `now`: orders and cancels
+//!      arriving after their pretend delay (latency_ms), markets closing and
+//!      the spot price going stale, each at its own time (see `advance`)
+//!   2. invalidate disconnected sources, then do the same for what is due at
+//!      exactly `now`, so a disconnect wins a tie with an arrival
+//!   3. apply the event: spot price, order book, new market, or resolution
+//!   4. once per `eval_ms`, ask the strategy what it wants
+//!
+//! Nothing changes a book between events, so an order's arrival is judged on
+//! the books earlier events left. A quiet period delays decisions (the strategy
+//! is only asked on an event), but not arrivals.
 //!
 //! Depth: shares we have bought are not offered to us again (pmbook.rs).
 //! Strategies see what is still available; the midpoint score, the crossed-book
@@ -125,8 +132,11 @@ impl Window {
     }
 }
 
+/// A taker order on its way to the exchange.
 struct Pending {
     due: u64,
+    /// The order in which the strategy listed it (see `next_arrival`).
+    seq: u64,
     window: u64,
     intent: Intent,
 }
@@ -139,12 +149,23 @@ struct Pending {
 struct Resting {
     live_from: u64,
     dead_from: u64,
+    seq: u64,
     window: u64,
     outcome: Outcome,
     price: f64,
     remaining: f64,
-    /// Checked for post-only when it first goes live.
-    checked: bool,
+    /// Set on arrival, once it has passed the post-only check. Until then it
+    /// is still on the way and nothing can fill it.
+    live: bool,
+}
+
+/// Something of ours reaching the exchange. The number is an index into
+/// `pending` or `resting`.
+#[derive(Clone, Copy)]
+enum Arrival {
+    Cancel(usize),
+    Take(usize),
+    Post(usize),
 }
 
 #[derive(serde::Serialize, Default, Debug)]
@@ -186,6 +207,10 @@ pub struct Sim {
     paper: Paper,
     pending: Vec<Pending>,
     resting: Vec<Resting>,
+    /// Numbers orders in the order they were made.
+    next_seq: u64,
+    /// Taker orders whose market closed before they could arrive.
+    late_orders: u64,
     /// Shares strategies asked for beyond `max_shares`, and did not get.
     trimmed_shares: f64,
     next_eval: u64,
@@ -231,6 +256,8 @@ impl Sim {
             tokens: BTreeMap::new(),
             pending: Vec::new(),
             resting: Vec::new(),
+            next_seq: 0,
+            late_orders: 0,
             trimmed_shares: 0.0,
             next_eval: 0,
             export: None,
@@ -253,7 +280,12 @@ impl Sim {
     /// the event (see `parse_message`). A sweep parses each message once and
     /// hands it to many simulators.
     pub(super) fn update_parsed(&mut self, ev: &Event, msg: Option<&Value>) -> Result<(), Error> {
+        // With no latency an order is due at the event it was decided on, and
+        // it arrives before the next one, even one with the same timestamp.
+        self.advance(self.now);
         self.now = ev.ts;
+        // Everything strictly before this event, on what earlier events left.
+        self.advance(ev.ts.saturating_sub(1));
         // A connection boundary wins ties with simulated arrivals. An
         // interrupted order cannot resume with the next session's depth.
         if matches!(ev.kind, Kind::TcpClose(_) | Kind::WsClose | Kind::TcpConnect | Kind::TcpOpen)
@@ -261,16 +293,7 @@ impl Sim {
         {
             self.invalidate(ev.conn);
         }
-        if !self.fresh_spot() {
-            self.discard_orders();
-        }
-        self.fill_due_orders();
-        let now = self.now;
-        let windows = &self.windows;
-        let open = |start: &u64| windows.get(start).is_none_or(|w| now < w.end * NS);
-        self.resting.retain(|r| r.dead_from > now && r.remaining > 0.0 && open(&r.window));
-        // A taker still in flight when its market closes can never fill.
-        self.pending.retain(|p| open(&p.window));
+        self.advance(ev.ts);
         match (&ev.kind, msg) {
             (Kind::WsIn(_), Some(v)) if ev.conn == COINBASE_CONN => self.on_coinbase(v),
             (Kind::WsIn(_), Some(v)) if ev.conn == POLY_WS_CONN => self.on_polymarket(v),
@@ -298,6 +321,88 @@ impl Sim {
                 .ok_or("evaluation deadline overflows nanoseconds")?;
         }
         Ok(())
+    }
+
+    /// Bring our orders up to time `t`: handle every arrival due by then, one
+    /// at a time and each at its own time, then drop whatever ended by `t`.
+    fn advance(&mut self, t: u64) {
+        while let Some((due, _)) = self.next_arrival().filter(|&(due, _)| due <= t) {
+            self.expire(due);
+            // Expiry may have removed it, and moves the indexes.
+            if let Some((_, arrival)) = self.next_arrival().filter(|&(d, _)| d == due) {
+                self.arrive(due, arrival);
+            }
+        }
+        self.expire(t);
+    }
+
+    /// The timeline of what is still on the way: the earliest first and, at the
+    /// same instant, cancels before new orders, those in the order the
+    /// strategy listed them.
+    fn next_arrival(&self) -> Option<(u64, Arrival)> {
+        let takers = self.pending.iter().enumerate()
+            .map(|(i, p)| ((p.due, 1, p.seq), Arrival::Take(i)));
+        let posts = self.resting.iter().enumerate()
+            .filter(|(_, r)| !r.live)
+            .map(|(i, r)| ((r.live_from, 1, r.seq), Arrival::Post(i)));
+        let cancels = self.resting.iter().enumerate()
+            .filter(|(_, r)| r.dead_from != u64::MAX)
+            .map(|(i, r)| ((r.dead_from, 0, r.seq), Arrival::Cancel(i)));
+        takers.chain(posts).chain(cancels).min_by_key(|a| a.0).map(|((due, ..), a)| (due, a))
+    }
+
+    /// One arrival at `due`. Each order leaves the list it waited in before the
+    /// next arrival, which releases the cash reserved for it.
+    fn arrive(&mut self, due: u64, arrival: Arrival) {
+        match arrival {
+            Arrival::Cancel(i) => {
+                self.resting.remove(i);
+            }
+            Arrival::Take(i) => {
+                let p = self.pending.remove(i);
+                let Some(w) = self.windows.get_mut(&p.window).filter(|w| w.ready()) else { return };
+                let i = &p.intent;
+                if let Some(f) = self.paper.buy(due, p.window, i.outcome, w.book_mut(i.outcome), i.shares, i.limit) {
+                    if self.cfg.verbose {
+                        println!("{due} FILL   {:?} {} @ {:.3} fee {:.3}", f.outcome, f.shares, f.avg_price, f.fee);
+                    }
+                }
+            }
+            // Post-only: an offer it could buy at once rejects it.
+            Arrival::Post(i) => {
+                let r = &self.resting[i];
+                let (window, outcome, limit) = (r.window, r.outcome, to_ticks(r.price));
+                let rests = self.windows.get_mut(&window).filter(|w| w.ready()).is_some_and(|w| {
+                    w.book_mut(outcome).available_asks().next().is_none_or(|(t, _)| t > limit)
+                });
+                if rests {
+                    self.resting[i].live = true;
+                } else {
+                    self.resting.remove(i);
+                }
+            }
+        }
+    }
+
+    /// Drop the orders that cannot outlast time `t`: those of a market that has
+    /// closed, and all of them once the spot price is stale. Whichever happened
+    /// first counts.
+    fn expire(&mut self, t: u64) {
+        let age = self.cfg.max_spot_age_ms * 1_000_000;
+        // The last instant at which the spot price is still fresh.
+        let fresh_until = self.spot.map(|_| self.spot_ts.saturating_add(age));
+        let stale = fresh_until.is_none_or(|u| t > u);
+        let closed_by = fresh_until.map_or(t, |u| u.min(t));
+        let windows = &self.windows;
+        let open = |start: &u64| windows.get(start).is_none_or(|w| closed_by < w.end * NS);
+        self.resting.retain(|r| open(&r.window));
+        // A taker still in flight when its market closes can never fill.
+        let before = self.pending.len();
+        self.pending.retain(|p| open(&p.window));
+        self.late_orders += (before - self.pending.len()) as u64;
+        if stale {
+            self.discard_orders();
+        }
     }
 
     fn discard_orders(&mut self) {
@@ -422,11 +527,6 @@ impl Sim {
     }
 
     fn on_polymarket(&mut self, v: &Value) {
-        // Orders that just reached the exchange get their post-only check
-        // against the book as it was, before this message changes it.
-        if !self.resting.is_empty() {
-            self.check_book_crosses();
-        }
         // A message is one object or a list of them.
         let msgs = match v {
             Value::Array(a) => a.iter().collect(),
@@ -463,6 +563,8 @@ impl Sim {
         }
         if !self.resting.is_empty() {
             self.check_book_crosses();
+            // A spent order is done, not waiting to be dropped by a later gap.
+            self.resting.retain(|r| r.remaining > 0.0);
         }
     }
 
@@ -481,7 +583,7 @@ impl Sim {
         let side = m["side"].as_str().unwrap_or("");
         let mut fills = Vec::new();
         for (i, r) in self.resting.iter().enumerate() {
-            if r.window != window || !r.checked || self.now < r.live_from || r.remaining <= 0.0 || size <= 0.0 {
+            if r.window != window || !r.live || r.remaining <= 0.0 || size <= 0.0 {
                 continue;
             }
             let hits = if r.outcome == traded {
@@ -503,27 +605,19 @@ impl Sim {
 
     /// Someone offered our outcome at or below our bid. In the recording
     /// that offer just rests in the book; with our bid there, it would have
-    /// traded with us. Also: an order that's just arrived and would cross
-    /// is rejected (post-only). Both see only shares we have not taken, and a
-    /// fill takes them, so the next bid cannot use the same offer.
+    /// traded with us. We see only shares we have not taken, and a fill takes
+    /// them, so the next bid cannot use the same offer.
     fn check_book_crosses(&mut self) {
         for i in 0..self.resting.len() {
             let r = &self.resting[i];
-            if self.now < r.live_from || r.remaining <= 0.0 {
+            if !r.live || r.remaining <= 0.0 {
                 continue;
             }
-            let (window, outcome, limit, checked) = (r.window, r.outcome, to_ticks(r.price), r.checked);
+            let (window, outcome, limit) = (r.window, r.outcome, to_ticks(r.price));
             let Some(w) = self.windows.get_mut(&window) else { continue };
             if !w.ready() { continue; }
             let book = w.book_mut(outcome);
             let asks: Vec<_> = book.available_asks().take_while(|&(t, _)| t <= limit).collect();
-            if !checked {
-                self.resting[i].checked = true;
-                if !asks.is_empty() {
-                    self.resting[i].remaining = 0.0; // post-only: would have traded at once
-                }
-                continue;
-            }
             if asks.is_empty() {
                 continue;
             }
@@ -673,18 +767,21 @@ impl Sim {
                 );
             }
             let Some(shares) = self.allowed(start, &intent) else { continue };
+            self.next_seq += 1;
+            let seq = self.next_seq;
             if intent.maker {
                 self.resting.push(Resting {
                     live_from: due,
                     dead_from: u64::MAX,
+                    seq,
                     window: start,
                     outcome: intent.outcome,
                     price: intent.limit,
                     remaining: shares,
-                    checked: false,
+                    live: false,
                 });
             } else {
-                self.pending.push(Pending { due, window: start, intent: Intent { shares, ..intent } });
+                self.pending.push(Pending { due, seq, window: start, intent: Intent { shares, ..intent } });
             }
         }
         Ok(())
@@ -743,26 +840,10 @@ impl Sim {
         (shares > 0.0).then_some(shares)
     }
 
-    fn fill_due_orders(&mut self) {
-        // Pending orders are in the order they were made, and all share the
-        // same delay, so the due ones are always at the front.
-        let n = self.pending.iter().take_while(|p| p.due <= self.now).count();
-        for p in self.pending.drain(..n).collect::<Vec<_>>() {
-            let Some(w) = self.windows.get_mut(&p.window) else { continue };
-            if !w.ready() || self.now >= w.end * NS {
-                continue; // too late: the window closed while the order was "in flight"
-            }
-            let i = &p.intent;
-            if let Some(f) = self.paper.buy(self.now, p.window, i.outcome, w.book_mut(i.outcome), i.shares, i.limit) {
-                if self.cfg.verbose {
-                    println!("{} FILL   {:?} {} @ {:.3} fee {:.3}", self.now, f.outcome, f.shares, f.avg_price, f.fee);
-                }
-            }
-        }
-    }
-
     /// End of data: settle what is still open and score the forecasts.
     pub fn finish(mut self) -> Result<Report, Error> {
+        // Only orders with no latency can still be due by the last event.
+        self.advance(self.now);
         if let Some(out) = self.export.as_mut() {
             out.flush()?;
         }
@@ -827,6 +908,9 @@ impl Sim {
         r.unsettled = disputed_paid.len() as u32;
         r.open_cost += self.paper.open_cost();
         r.trimmed_shares = self.trimmed_shares;
+        // Still on the way: the data does not show they would have failed, so
+        // they are neither filled nor dropped.
+        r.late_orders = self.late_orders + self.pending.len() as u64;
         r.depth_blocked = self.paper.depth_blocked();
         if r.forecasts > 0 {
             r.brier_model = model_sq / r.forecasts as f64;
@@ -888,6 +972,9 @@ pub struct Report {
     pub trimmed_shares: f64,
     /// Shares taker orders missed only because we had already bought them.
     pub depth_blocked: f64,
+    /// Taker orders that did not arrive before their market closed, or were
+    /// still on the way when the data ended.
+    pub late_orders: u64,
     /// `fills` and `fees` cover every trade, whatever its market's status.
     pub fills: u32,
     pub fees: f64,
@@ -947,6 +1034,7 @@ impl Report {
                 self.est_pnl, self.open_cost)
             + &format!(" trimmed_shares={:.2} conflict_paid={:.2}", self.trimmed_shares, self.conflict_paid)
             + &format!(" depth_blocked={:.2}", self.depth_blocked)
+            + &format!(" late_orders={}", self.late_orders)
     }
 }
 
@@ -1283,14 +1371,22 @@ mod tests {
 
     #[test]
     fn pongs_do_not_refresh_spot_or_invalidate_quiet_books() {
-        let mut sim = opening("always_up");
+        let buy = || vec![up(10.0, 0.5, false)];
+        let (mut sim, _) = watched(&[("0.40", "100")], vec![buy(), buy()]);
+        sim.update(&ticker(1000.5, 70_000.0)).unwrap();
         sim.update(&ev(1006.0, COINBASE_CONN, Kind::Other("pong".into(), Value::Null))).unwrap();
+        // The pong did not refresh the spot price: no decision at 1006.
         assert_eq!(sim.exclusions.stale_spot, 1);
-        assert_eq!(sim.exclusions.dropped_orders, 1);
-        assert!(sim.paper.fills.is_empty());
+        // The order due at 1000.6 arrived while the spot price was fresh, so
+        // the later stale period does not undo it.
+        assert_eq!(sim.exclusions.dropped_orders, 0);
+        assert_eq!(sim.paper.fills.len(), 1);
+        assert_eq!(sim.paper.fills[0].ts, 1_000_600_000_000);
+        // The books, quiet since 999.5, are still good for the next order.
         sim.update(&ticker(1007.0, 70_000.0)).unwrap();
         sim.update(&ev(1007.2, POLY_WS_CONN, Kind::WsIn("PONG".into()))).unwrap();
-        assert_eq!(sim.paper.fills.len(), 1);
+        assert_eq!(sim.exclusions.missing_book, 0);
+        assert_eq!(sim.paper.fills.len(), 2);
     }
 
     #[test]
@@ -1732,12 +1828,6 @@ mod tests {
                 sim.update(&e).unwrap();
 
                 let at = format!("seed {seed} step {step}");
-                if gap {
-                    for c in counts.values_mut() {
-                        (c.open, c.bid) = (false, 0);
-                        c.offered.clear();
-                    }
-                }
                 // Takers (they pay a fee) arrive before the message changes
                 // the book; bids are crossed after it.
                 let (taker, maker): (Vec<_>, Vec<_>) =
@@ -1747,6 +1837,15 @@ mod tests {
                     let n = (f.shares * 100.0).round() as i64;
                     let cost = counts.get_mut(name(f)).expect("has a book").buy(n, &at);
                     assert!((f.avg_price - cost as f64 / n as f64 / 100.0).abs() < 1e-9, "{at}: {f:?}");
+                }
+                if gap {
+                    // Fills at a disconnect arrived before it: one due at
+                    // that very instant is dropped.
+                    assert!(sim.paper.fills[seen..].iter().all(|f| f.ts < e.ts), "{at}");
+                    for c in counts.values_mut() {
+                        (c.open, c.bid) = (false, 0);
+                        c.offered.clear();
+                    }
                 }
                 if let Some((token, bid, offered, snapshot)) = message {
                     let c = counts.entry(token).or_default();
@@ -1868,5 +1967,201 @@ mod tests {
         // Make sure the random sessions reach the cases that matter.
         assert!(fills > 500 && conflicts > 20 && trimmed > 0.0 && paid_disputes > 0.0,
                 "{fills} {conflicts} {trimmed} {paid_disputes}");
+    }
+
+    // P-05b: arrivals on their own timeline. `tests/arrivals.rs` has the rest.
+
+    /// AC6: a taker and a post-only bid reach 4 shares offered at 40c
+    /// together, with no event in between. They see each other in list order.
+    #[test]
+    fn orders_arriving_together_use_depth_in_list_order() {
+        let (bid, take) = (up(5.0, 0.40, true), up(10.0, 0.50, false));
+        for (batch, expected) in [
+            // Bid first: it would cross, so it is rejected. The taker gets 4.
+            (vec![bid.clone(), take.clone()], vec![(4.0, 0.40)]),
+            // Taker first: it takes all 4, so the bid can rest, and gets the
+            // 3 new shares when 7 are offered.
+            (vec![take.clone(), bid.clone()], vec![(4.0, 0.40), (3.0, 0.40)]),
+        ] {
+            let (mut sim, _) = watched(&[("0.40", "4")], vec![batch]);
+            sim.update(&ticker(1000.0, 70_000.0)).unwrap();
+            sim.update(&poly(1000.5, offers("U", &[("0.40", "7")]))).unwrap();
+            assert_eq!(bought(&sim), expected);
+            assert_eq!(sim.paper.fills[0].ts, 1_000_100_000_000);
+        }
+    }
+
+    /// AC7: a bid at 30c is replaced by one at 20c. The cancel arrives at
+    /// 1001.1; a seller at 30c can only hit the old bid before that.
+    #[test]
+    fn a_trade_fills_a_replaced_bid_only_before_its_cancel() {
+        for (ts, fills) in [(1_001_099_999_999u64, 1), (1_001_100_000_000, 0), (1_001_100_000_001, 0)] {
+            let (mut sim, _) =
+                watched(&[("0.40", "10")], vec![vec![up(5.0, 0.30, true)], vec![up(5.0, 0.20, true)]]);
+            sim.update(&ticker(1000.0, 70_000.0)).unwrap();
+            sim.update(&ticker(1001.0, 70_000.0)).unwrap();
+            let trade = json!({"event_type":"last_trade_price","asset_id":"U",
+                               "side":"SELL","price":"0.30","size":"2"});
+            sim.update(&Event { ts, ..poly(1001.1, trade) }).unwrap();
+            assert_eq!(sim.paper.fills.len(), fills, "{ts}");
+        }
+    }
+
+    /// The event to put exactly on an arrival, and which kind of tie it makes.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Tie {
+        Disconnect,
+        BookChange,
+        Cancel,
+    }
+
+    fn trade(token: &str, side: &str, price: &str, size: &str) -> Event {
+        poly(0.0, json!({"event_type":"last_trade_price","asset_id":token,
+                         "side":side,"price":price,"size":size}))
+    }
+
+    /// AC10: random sessions, each replayed twice, the second time with extra
+    /// harmless events. They are only added after a real event in the same
+    /// `eval_ms` slot, so the strategy is asked at the same times.
+    ///
+    /// Some real events are put exactly on an arrival. A disconnect must beat
+    /// it. A book change, or a seller meeting a cancel, is applied after it,
+    /// so a timer at that instant, just before the event, changes nothing.
+    #[test]
+    fn random_sessions_do_not_depend_on_how_quiet_periods_are_split() {
+        const BUDGET: f64 = 40.0;
+        let (mut takers, mut makers, mut late, mut dropped) = (0, 0, 0, 0);
+        let (mut disconnects, mut book_changes, mut cancels) = (0, 0, 0);
+        for seed in 0..80u64 {
+            let mut r = Rng(seed);
+            let latency_ms = [0, 100, 2500, 7000][seed as usize % 4];
+            let build = || {
+                let cfg = Config { model: "point".into(), budget: BUDGET, max_shares: 25.0, latency_ms,
+                                   maker_fee_rate: 0.0, ..Config::default() };
+                let mut sim = Sim::new(cfg).unwrap();
+                sim.strat = Box::new(Random(Rng(seed ^ 0xabcd)));
+                sim
+            };
+            let (mut sim, mut split) = (build(), build());
+            let mut ns = 1_200 * NS;
+            // Extra events use their own generator.
+            let mut x = Rng(seed ^ 0x1234);
+            let mut previous: Option<u64> = None;
+            for step in 0..1500 {
+                // Mostly busy, now and then quiet for long enough to go stale.
+                let ms = if r.below(30) == 0 { 3000 + r.below(9000) } else { r.below(700) };
+                let tie = sim.next_arrival().filter(|a| a.0 > ns && r.below(8) == 0).map(|(due, arrival)| {
+                    let kind = match arrival {
+                        Arrival::Cancel(_) => Tie::Cancel,
+                        _ if r.below(3) == 0 => Tie::Disconnect,
+                        _ => Tie::BookChange,
+                    };
+                    (due, arrival, kind)
+                });
+                ns = tie.map_or(ns + ms * 1_000_000, |t| t.0);
+                let start = (ns / NS) / 300 * 300;
+                let token = format!("{}{start}", ["U", "D"][r.below(2) as usize]);
+                let cents = |c: u64| format!("{:.2}", c as f64 / 100.0);
+                let book = |r: &mut Rng, token: &str| {
+                    let bid = 20 + r.below(50);
+                    let mut book = snapshot(token, &cents(bid), &cents(bid + r.below(20)));
+                    book["asks"][0]["size"] = json!((1 + r.below(30)).to_string());
+                    poly(0.0, book)
+                };
+                let mut e = match tie {
+                    Some((_, _, Tie::Disconnect)) => ev(0.0, POLY_WS_CONN, Kind::WsClose),
+                    // The book the arriving order is for.
+                    Some((_, Arrival::Take(i), _)) => {
+                        let (window, o) = (sim.pending[i].window, sim.pending[i].intent.outcome);
+                        book(&mut r, &format!("{}{window}", if o == Outcome::Up { "U" } else { "D" }))
+                    }
+                    Some((_, Arrival::Post(i), _)) => {
+                        let (window, o) = (sim.resting[i].window, sim.resting[i].outcome);
+                        book(&mut r, &format!("{}{window}", if o == Outcome::Up { "U" } else { "D" }))
+                    }
+                    // A seller at the price of the bid being canceled.
+                    Some((_, Arrival::Cancel(i), _)) => {
+                        let o = &sim.resting[i];
+                        let token = format!("{}{}", if o.outcome == Outcome::Up { "U" } else { "D" }, o.window);
+                        trade(&token, "SELL", &cents((o.price * 100.0).round() as u64), "30")
+                    }
+                    None => match r.below(20) {
+                        0..=5 => ticker(0.0, 70_000.0 + r.below(20) as f64),
+                        6..=9 => book(&mut r, &token),
+                        10..=13 => trade(&token, ["BUY", "SELL"][r.below(2) as usize],
+                                         &cents(5 + r.below(90)), &(1 + r.below(30)).to_string()),
+                        14 => ev(0.0, 21, Kind::Other("resolution".into(), json!({
+                            "start":start - 300 * r.below(2), "up_won":r.below(2) == 0}))),
+                        15 if r.below(4) == 0 => ev(0.0, POLY_WS_CONN, Kind::WsClose),
+                        _ => ev(0.0, 21, Kind::Other("market".into(), json!({
+                            "start":start,"end":start + 300,
+                            "up_token":format!("U{start}"),"down_token":format!("D{start}")}))),
+                    },
+                };
+                e.ts = ns;
+                let at = format!("seed {seed} step {step}");
+
+                // Fill the gap before this event, in the second replay only.
+                if let Some(from) = previous {
+                    let slot = split.cfg.eval_ms * 1_000_000;
+                    let limit = ns.min((from / slot + 1) * slot);
+                    let mut times: Vec<u64> = (0..x.below(4)).filter(|_| limit > from)
+                        .map(|_| from + x.below(limit - from)).collect();
+                    // Also exactly when something of ours is due to arrive.
+                    times.extend(split.next_arrival().map(|a| a.0).filter(|&d| d >= from && d < limit));
+                    times.sort_unstable();
+                    for ts in times {
+                        let (conn, kind) = [
+                            (21, Kind::Timer),
+                            (POLY_WS_CONN, Kind::WsIn("PONG".into())),
+                            (COINBASE_CONN, Kind::Other("pong".into(), Value::Null)),
+                        ][x.below(3) as usize].clone();
+                        split.update(&Event { ts, conn, kind }).unwrap();
+                    }
+                    match tie.map(|t| t.2) {
+                        Some(Tie::Disconnect) => disconnects += 1,
+                        // Only where the timer cannot cause an evaluation.
+                        Some(kind) if ns / slot == from / slot => {
+                            split.update(&Event { ts: ns, conn: 21, kind: Kind::Timer }).unwrap();
+                            *(if kind == Tie::Cancel { &mut cancels } else { &mut book_changes }) += 1;
+                        }
+                        _ => {}
+                    }
+                }
+                previous = Some(ns);
+
+                let seen = sim.paper.fills.len();
+                sim.update(&e).unwrap();
+                split.update(&e).unwrap();
+                if matches!(e.kind, Kind::WsClose) {
+                    assert!(sim.paper.fills[seen..].iter().all(|f| f.ts < ns), "{at}");
+                }
+                assert_eq!(format!("{:?}", sim.paper.fills), format!("{:?}", split.paper.fills), "{at}");
+
+                // The P-04a identities.
+                let (cash, reserved) = (sim.paper.cash, sim.reserved());
+                assert!(cash >= 0.0 && reserved >= 0.0 && reserved <= cash + 1e-9, "{at}: {cash} {reserved}");
+                let settled: f64 = sim.windows.values().map(|w| w.paid - w.paid_cost).sum();
+                assert!((cash + sim.paper.open_cost() - BUDGET - settled).abs() < 1e-7, "{at}");
+                for &w in sim.windows.keys() {
+                    for o in [Outcome::Up, Outcome::Down] {
+                        assert!(sim.paper.held(w, o) + sim.coming(w, o) <= 25.0 + 1e-6, "{at}");
+                    }
+                }
+            }
+            // With no maker fee, only takers pay one.
+            takers += sim.paper.fills.iter().filter(|f| f.fee > 0.0).count();
+            makers += sim.paper.fills.iter().filter(|f| f.fee == 0.0).count();
+            let (report, other) = (sim.finish().unwrap(), split.finish().unwrap());
+            assert_cash_identity(&report);
+            assert_eq!(report.row(), other.row(), "seed {seed}");
+            late += report.late_orders;
+            dropped += report.exclusions.dropped_orders;
+        }
+        // Make sure the random sessions reach the cases that matter.
+        assert!(takers > 100 && makers > 30 && late > 0 && dropped > 100, "{takers} {makers} {late} {dropped}");
+        assert!(disconnects > 0 && book_changes > 0 && cancels > 0, "{disconnects} {book_changes} {cancels}");
+        println!("fills {takers}/{makers}, late {late}, dropped {dropped}; ties: \
+                  disconnect {disconnects}, book change {book_changes}, cancel {cancels}");
     }
 }
