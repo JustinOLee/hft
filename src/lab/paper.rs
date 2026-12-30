@@ -9,7 +9,8 @@
 //!
 //! What this simple fill model gets wrong (to improve later, plan step 14):
 //!   - Our orders don't change anyone else's behaviour.
-//!   - Resting (maker) orders assume we are first in line.
+//!   - Our real place in line is unknown. Resting (maker) orders assume we are
+//!     first or last, as `maker_queue` says (see sim.rs).
 
 use std::collections::BTreeMap;
 

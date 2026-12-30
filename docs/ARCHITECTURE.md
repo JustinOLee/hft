@@ -186,7 +186,8 @@ best YES ask = $1 − best NO bid.
 - The core prints fills but keeps no positions, and does not see orders left
   open by an earlier run (L-01). It has no central risk limits (L-02).
 - The lab is built around five-minute BTC Up/Down markets (P-09, P-12).
-- Paper orders use up the depth they buy, but maker fills assume first place in line (P-05).
+- Maker fills assume first place in line unless `maker_queue` is `back`, and neither case
+  is a limit on what would really happen ([P-05c](tickets/P-05c-queue-bounds.md)).
 - Lab money is floating point (P-04).
 - Binary WebSocket messages are logged as a length only.
 - Blocking connections have time limits (`net.rs`), except DNS and the lab's WebSocket

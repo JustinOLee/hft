@@ -129,6 +129,7 @@ All in a JSON file (see `lab/configs/`). Anything left out keeps its default.
 | `strategy` | `fair_value_taker` | which strategy | `fair_value_maker`, `always_up`, `none` |
 | `spot_source` | `coinbase` | BTC price from `coinbase`, `kraken`, or `mean` of both | `mean` (closer to Chainlink, RESEARCH.md E12) |
 | `maker_fee_rate` | 0 | fee for resting orders (Polymarket: 0, plus rebates we ignore) | |
+| `maker_queue` | `front` | place in line of a resting order: `front` = we fill first (hopeful), `back` = every bid we can see at our price or better goes first (cautious). Per order, `back` fills less or later, but its total profit can still be higher: the two totals are not a range | run both |
 | `budget` | 1000 | paper dollars to start; unfilled orders reserve their worst-case cost | 100, unlimited-ish 1e9 |
 | `fee_rate` | 0.05 | fee = rate × shares × p × (1−p); Polymarket's official taker rate for these markets (makers pay 0) | 0 to see the pre-fee edge; 0.07 = Kalshi |
 | `edge` | 0.05 | buy only if fair value − price ≥ this | 0.01 … 0.15 |

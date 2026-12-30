@@ -6,7 +6,8 @@ backtest pass, and prints them side by side. Pick settings by the train
 column; believe only the test column.
 
 Maker settings run twice, "queue=front" (first in line, hopeful) and
-"queue=back" (last, cautious); the truth is likely between the two.
+"queue=back" (last, cautious). Back fills each order later or less, but its total
+profit can be higher, so the two totals are not a range the truth lies in.
 
 P&L columns count official results only. "est" is the separate P&L of markets
 settled by the lab's own price estimate; don't add the two together.

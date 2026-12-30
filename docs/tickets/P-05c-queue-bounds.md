@@ -12,8 +12,8 @@ pass unchanged. Offline only: no network, credentials, or recordings.
 
 A resting bid fills as if we were always first in line. In reality other buyers may be
 ahead of us, and the recording cannot show our place. So a maker's profit today is a
-best case presented as a result. Provide a cautious case as well, so the truth is likely
-between the two, and label every maker result with the case it used.
+best case presented as a result. Provide a cautious case as well, and label every maker
+result with the case it used.
 
 Example: 50 shares are bid at 40c when our bid for 10 arrives at 40c. A seller sells 30 at
 40c. Today we buy 10. Last in line, we buy nothing until those 50 have been filled.
@@ -98,3 +98,21 @@ one focused commit, pass/fail per AC with evidence, decisions, limits, docs now 
 
 Excluded: estimating our real place in line, orders surviving data gaps, maker rebates,
 strategy changes, and any fee change (P-03b).
+
+## Outcome, 2026-12-30
+
+Specialist commit `d214159`. All criteria pass, with AC9 and AC10 as changed during the
+work. The manager reviewed the change, reran the combined suite, and broke the
+count-once rule on purpose: three tests failed.
+
+**The two totals are not a range.** For a single order, `back` is never ahead of `front`
+(600 random sessions). Total profit does not follow: in 8 of 12 synthetic comparisons
+`back` made more, because filling later changes what the strategy does next. An earlier
+version of this ticket said the truth was likely between the two; that was wrong.
+
+On the real 15-minute recording each maker config had one fill, the same in both cases and
+the same as before this ticket. That is too little to compare the cases.
+
+Two existing tests changed, because a partly filled order now stays in line. Limits: an
+offer used by the line still blocks a new post-only bid, and shares used ahead of one of
+our bids do not shorten the line of another.
