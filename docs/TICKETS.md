@@ -9,6 +9,12 @@ No parallel GitHub Issues tracker is required.
 | Ticket | Priority | Status | Department | Implementer | Reviewer | Branch / PR |
 | --- | --- | --- | --- | --- | --- | --- |
 | [KL-01c](tickets/KL-01c-review.md) | P0 | IN_REVIEW | Platform | Claude Code | Codex, Quant Research | `claude/kl01-review` → `claude/sprint-lag` / #6 |
+| [P-05a](tickets/P-05a-used-depth.md) | P0 | ASSIGNED | Platform | Claude Code (Sonnet) | Claude manager | `claude/p05a-depth` → `claude/sprint-fills` |
+| [P-11b](tickets/P-11b-core-exit.md) | P1 | ASSIGNED | Platform | Claude Code (Opus) | Claude manager | `claude/p11b-core-exit` → `claude/sprint-fills` |
+| [P-07b](tickets/P-07b-ci.md) | P1 | READY | Platform | Claude Code (Sonnet) | Claude manager | `claude/p07b-ci`, local until workflow access |
+| P-05b order arrival times | P0 | BACKLOG, after P-05a | Platform | Unassigned | Claude manager | — |
+| P-05c resting-order bounds | P0 | BACKLOG, after P-05b | Platform | Unassigned | Claude manager | — |
+| P-03b fee and contract versions | P0 | BACKLOG, after P-05c | Platform | Unassigned | Claude manager | — |
 
 ## Status changes
 
