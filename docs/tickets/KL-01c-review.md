@@ -40,3 +40,24 @@ the corrected branch and the preserved test output against the SHA-256 in
 `experiments/kalshi-index-lag/RESULTS.md`. The retained data are private.
 If absent, report the blocked comparison and use synthetic tests only.
 Return commit IDs, evidence by AC, limits and outstanding review items.
+
+## Handoff, 2026-12-30
+
+Implementation `d948f41` and interpretation `1665a03` are on PR #6.
+Codex reviewed the Python diff and compared the outputs on ARM64 Linux
+with Python 3.12.3. No Rust files changed.
+
+- AC1–AC2 passed. The old code returned a conflict for [0.1, 0.4] and
+  accepted a negative balanced lower bound. Five new tests cover those
+  cases, the exact cutoff and missing evidence. All 56 tests passed.
+  Codex also checked 144 combinations of interval, balance and settlement.
+  With a valid primary interval below the cutoff, rejection takes precedence
+  even if settlement is absent. Otherwise missing settlement prevents a decision.
+- AC3 passed. A repeat of the held-out calculation in memory matched
+  `test.json` byte for byte, SHA-256
+  `ad4108bffc0f3ee80786efec2660c8b924adb5aeed063ca3d81ef3866dc9e8c7`.
+- AC4–AC6 addressed in the PR report, summaries and ticket corrections.
+  Gross evidence remains inconclusive. The separate live-book claim and
+  venue fee assumption remain unverified. QR-001 remains open.
+- The PR is pending follow-up review and user approval. No merge into
+  `main` performed. Record integration evidence before retiring the row.
