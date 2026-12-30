@@ -69,10 +69,25 @@ impl EventLog {
             return Err(io::Error::other("empty feed, no events recorded"));
         }
         self.write(0, "feed_end", Value::Null)?;
+        self.finish()
+    }
+
+    /// Close the file. For gzip this writes the trailer (checksum and length).
+    /// Dropping the encoder would also try, but would hide a failure.
+    /// Adds no line: the caller writes its own end record first.
+    pub fn finish(self) -> io::Result<()> {
         if let Sink::Gz { enc, .. } = self.sink {
             enc.finish()?;
         }
         Ok(())
+    }
+
+    /// Test only: make every later write to this gzip file fail, as a full
+    /// disk would, leaving what is already in the real file cut off.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn fill_disk(&mut self) {
+        let Sink::Gz { enc, .. } = &mut self.sink else { panic!("not a gzip log") };
+        *enc.get_mut() = OpenOptions::new().write(true).open("/dev/full").unwrap();
     }
 
     /// Write one event. For plain files, `File` is unbuffered, so each call
@@ -150,5 +165,64 @@ mod tests {
         assert!(log.write(10, "timer", Value::Null).is_err());
         assert!(log.lab_failed());
         assert!(log.finish_lab().is_err());
+    }
+
+    /// E-01e AC4: time per logged line, plain against gzip. Not a pass/fail test.
+    /// cargo test --release --locked --offline log_write_cost -- --ignored --nocapture
+    #[test]
+    #[ignore = "benchmark"]
+    fn log_write_cost() {
+        // Deterministic book traffic shaped like Kalshi's: mostly small deltas
+        // with changing numbers, and a full snapshot every 1000th line.
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut random = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let messages: Vec<String> = (1..=500_000u64)
+            .map(|seq| {
+                let market = r#""market_ticker":"KXBTC15M-26DEC231415-15","market_id":"9b0f6b4e-3c1a-4d2e-9f57-1a2b3c4d5e6f""#;
+                if seq % 1000 == 1 {
+                    let mut side = || {
+                        (1..100).map(|c| format!(r#"["0.{c:02}00","{}.00"]"#, 1 + random(5000))).collect::<Vec<_>>().join(",")
+                    };
+                    let (yes, no) = (side(), side());
+                    format!(r#"{{"type":"orderbook_snapshot","sid":1,"seq":{seq},"msg":{{{market},"yes_dollars_fp":[{yes}],"no_dollars_fp":[{no}]}}}}"#)
+                } else {
+                    let (price, delta) = (1 + random(99), random(4000) as i64 - 2000);
+                    let side = ["yes", "no"][random(2) as usize];
+                    format!(r#"{{"type":"orderbook_delta","sid":1,"seq":{seq},"msg":{{{market},"price_dollars":"0.{price:02}00","delta_fp":"{delta}.00","side":"{side}","ts_ms":{}}}}}"#, 1798052400000 + seq * 3 + random(3))
+                }
+            })
+            .collect();
+        for run in 1..=5 {
+            for name in ["plain.log", "gzip.log.gz"] {
+                let path = std::env::temp_dir().join(format!("hft-bench-{}-{name}", std::process::id()));
+                let mut log = EventLog::create(path.to_str().unwrap()).unwrap();
+                // Warm-up lines go into the same file but are not timed.
+                for m in &messages[..10_000] {
+                    log.write(1, "ws_in", json!(m)).unwrap();
+                }
+                let mut ns = Vec::with_capacity(messages.len());
+                let start = std::time::Instant::now();
+                for m in &messages {
+                    let t = std::time::Instant::now();
+                    log.write(1, "ws_in", json!(m.as_str())).unwrap();
+                    ns.push(t.elapsed().as_nanos() as u64);
+                }
+                let total = start.elapsed().as_secs_f64();
+                log.finish().unwrap();
+                let bytes = std::fs::metadata(&path).unwrap().len();
+                std::fs::remove_file(path).unwrap();
+                ns.sort_unstable();
+                let at = |percent: usize| ns[(percent * ns.len()).div_ceil(100) - 1] as f64 / 1e3;
+                println!(
+                    "run {run} {name}: median {:.2} us, p99 {:.2} us, max {:.0} us, burst {total:.2} s, {bytes} bytes",
+                    at(50), at(99), at(100)
+                );
+            }
+        }
     }
 }

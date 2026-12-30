@@ -43,8 +43,8 @@ or report engine. It does not mean supporting every asset class or venue upfront
 | Lab recording | Coinbase and Kraken spot tickers, Polymarket BTC five-minute market discovery/books, outcome polling, gzip logs, connection watchdog | Fixed market family; rollover reconnects cause gaps; liveness is not price freshness |
 | Lab replay | Stable merge of per-feed logs; multiple configurations share a parse pass | Strict time and sequence checks, opt-in recovery for cut-off tails, legacy completeness unverified |
 | Models and decisions | Point/average probability models, EWMA volatility, selectable spot source, `none`, `always_up`, fair-value taker/maker | Binary BTC assumptions embedded in simulator and strategy view |
-| Paper execution | Delayed taker orders walking asks, cash limits, approximate maker fills/cancels, fees, settlement | Buy-only intents, reusable recorded depth, simplified priority, no full pending-exposure reservation |
-| Evaluation | P&L/fee/fill summary, Brier scores, per-evaluation CSV, Python history analysis and train/test sweeps | Cash settles at end of replay; proxy outcomes can enter results; no complete durable run artifact |
+| Paper execution | Delayed taker orders walking asks, cash limits, approximate maker fills/cancels, fees, settlement | Buy-only intents, reusable recorded depth, simplified priority, floating-point money |
+| Evaluation | P&L/fee/fill summary, Brier scores, per-evaluation CSV, Python history analysis and train/test sweeps | Fee and contract versions are not recorded; no complete durable run artifact |
 | Tests | 39 Rust tests pass with `cargo test --locked` on review date | The live pilot covers selected market-data endpoints only |
 
 Primary code: [entry points](../src/main.rs), [core state](../src/sm.rs),
@@ -103,9 +103,9 @@ information that was unavailable to a trader. Retain P-01 and P-02 as separate
 reliability work. Reanalyze s3 only if retained inputs become available.
 [Audit the prefix](tickets/P-06-integrity.md#prefix-recovery) if the recording
 is cut off. Rerun historical baselines with the same eligibility rules.
-The BRTI recorder still writes plain logs and the diagnostic excludes quotes
-older than one second. Track compression and quote-age sensitivity separately
-from the lab recorder fixes in [PR #2](tickets/PR-2-revisions.md).
+BRTI captures are compressed and quote-age results are shown side by side
+([E-01e](tickets/E-01e-brti-captures.md)). Captures fail if the connection goes silent
+([E-01f](tickets/E-01f-brti-liveness.md)). Measuring late delivery is still open.
 
 ## P0 — establish trustworthy inputs and results
 
@@ -142,9 +142,11 @@ export sink fails the run; malformed input produces visible counts and status.
 Dependencies: none.
 
 ### P-03 — Explicit contract, fee, and outcome assumptions (M)
+P-03a [separate official and estimated results](tickets/P-03a-outcomes.md) done 2026-12-30. Contract and
+fee versions remain.
 
 Evidence: `avg60` is described as the actual rule based on proxy matching; fee
-rates are global defaults; `Window::result` falls back to a proxy outcome.
+rates are global defaults; `Window::result` fell back to a proxy outcome (fixed).
 
 Work: capture market identity, time bounds, outcome/payout semantics, tick/size
 rules, fee model and effective date, and reference-source provenance. Verify
@@ -158,6 +160,8 @@ Reject unsupported contracts rather than guessing their mechanics.
 Dependencies: P-02; authoritative rule verification remains required.
 
 ### P-04 — Correct paper ledger and pending exposure (M)
+P-04a [settlement timing and pending orders](tickets/P-04a-ledger.md) done 2026-12-30. The evidence below
+predates it; exact integer money remains.
 
 Evidence: settlement happens only in `finish`; a long run cannot reuse payouts
 as outcomes arrive. Strategy capacity considers holdings without pending orders,
@@ -266,6 +270,8 @@ from this mode. Health state, pending exposure, and run status are visible.
 Dependencies: P-01–P-09 and P-11.
 
 ### P-11 — Process lifecycle and recorder supervision (M)
+P-11a [clean stop on SIGTERM and SIGHUP](tickets/P-11a-shutdown-signals.md) done 2026-12-30 for the lab
+recorder. The core and network timeouts remain.
 
 Evidence: the core spawns the reactor without joining it; a stopped writer can
 leave the reader following forever. Shutdown uses a fixed sleep. Recorder errors

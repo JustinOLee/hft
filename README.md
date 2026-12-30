@@ -44,8 +44,11 @@ checks, manifest fields, compatibility and private retention.
 ## Interrupted lab recordings
 
 On Linux and macOS, press Ctrl-C once and wait for the lab recorder to exit.
+Stopping the machine (SIGTERM) or closing the terminal (SIGHUP) does the same, unless
+you started it with `nohup`, which keeps it running after the terminal closes.
 It asks feed workers to stop and finalize their files. An outstanding network
-call may delay shutdown. A second Ctrl-C quits at once and leaves files cut off. Stopping early can leave outcomes unresolved.
+call may delay shutdown. A second Ctrl-C or SIGTERM quits at once and leaves
+files cut off. Stopping early can leave outcomes unresolved.
 
 Use strict replay first. For an older or abruptly interrupted session with a
 truncated tail, preserve the original and explicitly request prefix recovery.
