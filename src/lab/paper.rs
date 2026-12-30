@@ -123,6 +123,11 @@ impl Paper {
         pnl
     }
 
+    /// What was paid, fees included, for shares not yet settled.
+    pub fn open_cost(&self) -> f64 {
+        self.holdings.values().fold(0.0, |sum, h| sum + h.cost)
+    }
+
     /// Windows we still hold shares in.
     pub fn open_windows(&self) -> Vec<u64> {
         let mut w: Vec<u64> = self.holdings.keys().map(|(w, _)| *w).collect();

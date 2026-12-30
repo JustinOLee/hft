@@ -5,7 +5,10 @@ session's windows) and a TEST copy (second half), runs them all in ONE
 backtest pass, and prints them side by side. Pick settings by the train
 column; believe only the test column.
 
-    uv run python research/sweep.py data/s2 [--grid taker|maker|source|all]
+P&L columns count official results only. "est" is the separate P&L of markets
+settled by the lab's own price estimate; don't add the two together.
+
+    uv run python research/sweep.py data/s2 [--grid taker|maker|source|all] [--allow-incomplete]
 """
 
 import argparse
@@ -67,6 +70,8 @@ def main():
     ap.add_argument("dir")
     ap.add_argument("--grid", default="all")
     ap.add_argument("--hours", type=float, help="treat the session as this long (if still recording)")
+    ap.add_argument("--allow-incomplete", action="store_true",
+                    help="replay a cut-off recording up to the cut (passed to the backtest)")
     a = ap.parse_args()
 
     first, last = session_span(a.dir)
@@ -89,19 +94,31 @@ def main():
         names.append(label(c))
 
     bin_ = os.path.join(os.path.dirname(__file__), "..", "target", "release", "hft")
-    out = subprocess.run([bin_, "lab", "backtest", a.dir, *paths], capture_output=True, text=True, check=True).stdout
+    flags = ["--allow-incomplete"] if a.allow_incomplete else []
+    run = subprocess.run([bin_, "lab", "backtest", *flags, a.dir, *paths], capture_output=True, text=True)
+    sys.stderr.write(run.stderr)  # the backtest's own errors and warnings
+    if run.returncode:
+        sys.exit(f"backtest failed (exit status {run.returncode})")
+    out = run.stdout
 
     rows = {}
     for line in out.splitlines():
+        if line.startswith("INCOMPLETE"):
+            print(line)  # results cover only part of the recording
         parts = line.split()
         if parts and len(parts[0]) == 5 and parts[0][:3].isdigit():
+            named = dict(f.split("=", 1) for f in parts[9:] if "=" in f)
+            # brier and market stay text: "-" means nothing was scored.
             rows[parts[0]] = dict(pnl=float(parts[1]), fills=int(parts[2]), fees=float(parts[3]),
-                                  traded=int(parts[5]), brier=parts[6], market=parts[7])
-    print(f"{'config':<52} {'train pnl':>10} {'fills':>6} {'test pnl':>10} {'fills':>6} {'test traded':>11}")
+                                  traded=int(parts[5]), brier=parts[6], market=parts[7],
+                                  est=float(named["est_pnl"]))
+    print(f"{'config':<52} {'train pnl':>10} {'est':>8} {'fills':>6} "
+          f"{'test pnl':>10} {'est':>8} {'fills':>6} {'test traded':>11}")
     for i, n in enumerate(names):
         tr, te = rows.get(f"{i:03d}tr"), rows.get(f"{i:03d}te")
         if tr and te:
-            print(f"{n:<52} {tr['pnl']:>+10.2f} {tr['fills']:>6} {te['pnl']:>+10.2f} {te['fills']:>6} {te['traded']:>11}")
+            print(f"{n:<52} {tr['pnl']:>+10.2f} {tr['est']:>+8.2f} {tr['fills']:>6} "
+                  f"{te['pnl']:>+10.2f} {te['est']:>+8.2f} {te['fills']:>6} {te['traded']:>11}")
     any_row = next(iter(rows.values()), None)
     if any_row:
         print(f"\nforecast Brier on the test half: model {rows[f'{0:03d}te']['brier']}, market {rows[f'{0:03d}te']['market']}")

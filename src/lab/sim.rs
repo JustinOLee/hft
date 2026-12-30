@@ -11,7 +11,7 @@
 //!   2. apply the event: spot price, order book, new market, or resolution
 //!   3. once per `eval_ms`, ask the strategy what it wants
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde_json::Value;
 
@@ -52,23 +52,37 @@ struct Window {
     /// minute ("avg60" rule, what the market really uses).
     ref_avg: Option<f64>,
     end_avg: Option<f64>,
-    /// The official result, from Polymarket.
+    /// The official result, from Polymarket: the first one received.
     up_won: Option<bool>,
+    /// A later official result disagreed with the first.
+    conflicting: bool,
     /// (model P(up), market mid of Up), sampled at each evaluation, to score
     /// both forecasts once we know the answer.
     forecasts: Vec<(f64, Option<f64>)>,
-    pnl: f64,
+}
+
+/// How much we know about how a market ended (the bool is "Up won").
+/// Money from these is never added together: see `Report`.
+#[derive(Clone, Copy)]
+enum Status {
+    /// Every official result received says the same.
+    Official(bool),
+    /// Official results disagree. We never pick one, or fall back to a guess.
+    Conflicting,
+    /// No official result, but our own prices suggest one.
+    Estimated(bool),
+    Unknown,
 }
 
 impl Window {
-    /// The best guess of how it ended: official if known, else our proxy
-    /// computed from Coinbase. The proxy uses a different price source than
-    /// the market (Chainlink), so it's occasionally wrong when the move is tiny.
-    fn result(&self, avg: bool) -> Option<(bool, bool)> {
-        if let Some(w) = self.up_won {
-            return Some((w, true));
+    /// The proxy is computed from Coinbase, a different price source than the
+    /// market's (Chainlink), so it's occasionally wrong when the move is tiny.
+    fn status(&self, avg: bool) -> Status {
+        match self.up_won {
+            _ if self.conflicting => Status::Conflicting,
+            Some(w) => Status::Official(w),
+            None => self.proxy(avg).map_or(Status::Unknown, Status::Estimated),
         }
-        Some((self.proxy(avg)?, false))
     }
 
     fn proxy(&self, avg: bool) -> Option<bool> {
@@ -249,7 +263,10 @@ impl Sim {
             (Kind::Other(name, data), _) if name == "market" => self.on_market(data),
             (Kind::Other(name, data), _) if name == "resolution" => {
                 if let (Some(s), Some(w)) = (data["start"].as_u64(), data["up_won"].as_bool()) {
-                    self.windows.entry(s).or_default().up_won = Some(w);
+                    // May arrive before its market; `finish` sorts it out.
+                    let window = self.windows.entry(s).or_default();
+                    window.conflicting |= window.up_won.is_some_and(|first| first != w);
+                    window.up_won.get_or_insert(w);
                 }
             }
             _ => {}
@@ -657,20 +674,41 @@ impl Sim {
         }
         let mut r = Report { exclusions: self.exclusions, name: self.cfg.name.clone(), start_cash: self.cfg.budget, ..Report::default() };
         let (mut model_sq, mut market_sq) = (0.0, 0.0);
-        for (&start, w) in self.windows.iter_mut() {
-            let Some((up_won, official)) = w.result(self.avg_rule) else { continue };
-            r.windows += 1;
-            if official {
-                r.official += 1;
-                if let Some(proxy) = w.proxy(self.avg_rule) {
-                    r.proxy_checked += 1;
-                    r.proxy_agreed += (proxy == up_won) as u32;
-                }
-            }
-            if !self.paper.open_windows().contains(&start) && w.forecasts.is_empty() {
+        let filled: BTreeSet<u64> = self.paper.fills.iter().map(|f| f.window).collect();
+        for (&start, w) in &self.windows {
+            // Only a `market` event sets `end`; without one this entry is just
+            // a result for a market we never saw.
+            if w.end == 0 {
+                r.unmatched += 1;
                 continue;
             }
-            w.pnl = self.paper.settle(start, up_won);
+            let up_won = match w.status(self.avg_rule) {
+                Status::Official(up_won) => up_won,
+                Status::Estimated(up_won) => {
+                    r.estimated += 1;
+                    r.windows += 1;
+                    r.est_pnl += self.paper.settle(start, up_won);
+                    continue;
+                }
+                // Nothing to settle: the shares stay in `open_cost`.
+                Status::Conflicting => {
+                    r.conflicting += 1;
+                    continue;
+                }
+                Status::Unknown => {
+                    r.unknown += 1;
+                    continue;
+                }
+            };
+            // Official from here on: the only results that are scored.
+            r.official += 1;
+            r.windows += 1;
+            if let Some(proxy) = w.proxy(self.avg_rule) {
+                r.proxy_checked += 1;
+                r.proxy_agreed += (proxy == up_won) as u32;
+            }
+            r.pnl += self.paper.settle(start, up_won);
+            r.traded_windows += filled.contains(&start) as u32;
             let y = if up_won { 1.0 } else { 0.0 };
             for &(model, market) in &w.forecasts {
                 if let Some(m) = market {
@@ -681,18 +719,13 @@ impl Sim {
             }
         }
         r.unsettled = self.paper.open_windows().len() as u32;
+        r.open_cost = self.paper.open_cost();
         if r.forecasts > 0 {
             r.brier_model = model_sq / r.forecasts as f64;
             r.brier_market = market_sq / r.forecasts as f64;
         }
         r.fills = self.paper.fills.len() as u32;
         r.fees = self.paper.fees;
-        r.traded_windows = {
-            let mut w: Vec<u64> = self.paper.fills.iter().map(|f| f.window).collect();
-            w.dedup();
-            w.len() as u32
-        };
-        r.window_pnls = self.windows.values().filter(|w| w.pnl != 0.0).map(|w| (w.start, w.pnl)).collect();
         r.end_cash = self.paper.cash;
         Ok(r)
     }
@@ -724,19 +757,35 @@ fn average(seconds: &VecDeque<(u64, f64)>, from: u64, to: u64, min: usize) -> Op
 pub struct Report {
     pub exclusions: Exclusions,
     pub name: String,
+    #[allow(dead_code)] // tests check the cash identity with it
     pub start_cash: f64,
-    /// Cash at the end. Shares in unsettled windows count as zero.
+    /// Cash at the end, after official and estimated payouts. Always
+    /// `start_cash + pnl + est_pnl - open_cost`.
     pub end_cash: f64,
+    /// Payout minus cost (fees included) over markets with an official result.
+    pub pnl: f64,
+    /// The same over estimated markets: a guess, never part of `pnl`.
+    pub est_pnl: f64,
+    /// Paid for shares in conflicting or unknown markets. Not a profit or loss.
+    pub open_cost: f64,
+    /// `fills` and `fees` cover every trade, whatever its market's status.
     pub fills: u32,
     pub fees: f64,
+    /// Official markets we traded in.
     pub traded_windows: u32,
-    /// Windows we know the result of, and how many of those are official.
+    /// Markets with an official or estimated result.
     pub windows: u32,
     pub official: u32,
+    pub estimated: u32,
+    pub conflicting: u32,
+    pub unknown: u32,
+    /// Results for markets with no `market` event. Ignored.
+    pub unmatched: u32,
     /// How often "Coinbase close >= open" matched the official result.
     pub proxy_checked: u32,
     pub proxy_agreed: u32,
     pub unsettled: u32,
+    /// Official markets only, as are `forecasts`.
     /// Brier score: the average of (forecast - outcome)^2. 0 is perfect,
     /// 0.25 is "always say 50%". Lower is better. Comparing the model with
     /// the market's own price shows whether the model knows anything the
@@ -744,7 +793,6 @@ pub struct Report {
     pub forecasts: u32,
     pub brier_model: f64,
     pub brier_market: f64,
-    pub window_pnls: Vec<(u64, f64)>,
 }
 
 impl Report {
@@ -756,21 +804,26 @@ impl Report {
     }
 
     pub fn row(&self) -> String {
+        // With nothing scored, 0.0000 would read as a perfect forecast.
+        let brier = |x: f64| if self.forecasts == 0 { "-".to_string() } else { format!("{x:.4}") };
         format!(
-            "{:<22} {:>+9.2} {:>6} {:>7.2} {:>8} {:>7} {:>7.4} {:>7.4} {:>9}",
+            "{:<22} {:>+9.2} {:>6} {:>7.2} {:>8} {:>7} {:>7} {:>7} {:>9}",
             self.name,
-            self.end_cash - self.start_cash,
+            self.pnl,
             self.fills,
             self.fees,
             self.windows,
             self.traded_windows,
-            self.brier_model,
-            self.brier_market,
+            brier(self.brier_model),
+            brier(self.brier_market),
             self.forecasts
         ) + &format!("  excluded(missing_spot={},stale_spot={},missing_book={}) ignored_deltas={} dropped_orders={} missing_reference={} crossed_books={}",
             self.exclusions.missing_spot, self.exclusions.stale_spot, self.exclusions.missing_book,
             self.exclusions.ignored_deltas, self.exclusions.dropped_orders, self.exclusions.missing_reference,
             self.exclusions.crossed_books)
+            + &format!(" official={} estimated={} conflicting={} unknown={} unmatched={} est_pnl={:+.2} open_cost={:.2}",
+                self.official, self.estimated, self.conflicting, self.unknown, self.unmatched,
+                self.est_pnl, self.open_cost)
     }
 }
 
@@ -822,6 +875,38 @@ mod tests {
         sim.finish().unwrap()
     }
 
+    fn assert_cash_identity(r: &Report) {
+        let expected = r.start_cash + r.pnl + r.est_pnl - r.open_cost;
+        assert!((r.end_cash - expected).abs() < 1e-9, "{r:?}");
+    }
+
+    #[test]
+    fn cash_identity_holds_across_every_status() {
+        let mut sim = Sim::new(Config { max_shares: 10.0, ..Config::default() }).unwrap();
+        for e in session() {
+            sim.update(&e).unwrap();
+        }
+        // Give the sim one holding of each status, whatever the strategy did.
+        let mut book = PmBook::default();
+        book.apply_snapshot(&json!({"bids": [], "asks": [{"price": "0.50", "size": "100"}]}));
+        for (start, up_won, conflicting, close) in
+            [(2000, None, false, Some(2.0)), (3000, Some(true), true, Some(2.0)), (4000, None, false, None)]
+        {
+            let w = Window { start, end: start + 300, up_won, conflicting,
+                             open_spot: Some(1.0), close_spot: close, ..Window::default() };
+            sim.windows.insert(start, w);
+            sim.paper.buy(0, start, Outcome::Up, &book, 10.0, 0.99).unwrap();
+        }
+        sim.avg_rule = false;
+        sim.windows.get_mut(&1000).unwrap().up_won = Some(true);
+        let r = sim.finish().unwrap();
+        assert_eq!((r.official, r.estimated, r.conflicting, r.unknown, r.unsettled), (1, 1, 1, 1, 2), "{r:?}");
+        let cost = 5.0 + 0.05 * 10.0 * 0.25;
+        assert!((r.est_pnl - (10.0 - cost)).abs() < 1e-9, "{r:?}");
+        assert!((r.open_cost - 2.0 * cost).abs() < 1e-9, "{r:?}");
+        assert_cash_identity(&r);
+    }
+
     #[test]
     fn buys_cheap_up_and_settles() {
         let r = run(Config { max_shares: 10.0, ..Config::default() });
@@ -830,6 +915,8 @@ mod tests {
         let expected = 10.0 - 4.0 - 0.12;
         assert!((r.end_cash - r.start_cash - expected).abs() < 1e-9, "{r:?}");
         assert_eq!(r.proxy_agreed, 1);
+        assert!((r.pnl - expected).abs() < 1e-9, "{r:?}");
+        assert_cash_identity(&r);
     }
 
     #[test]
@@ -867,6 +954,7 @@ mod tests {
         assert_eq!(r.fills, 2, "{r:?}");
         // 7 shares at 39c, no maker fee, Up won: 7 * 0.61
         assert!((r.end_cash - r.start_cash - 7.0 * 0.61).abs() < 1e-9, "{r:?}");
+        assert_cash_identity(&r); // maker fills
     }
 
     #[test]

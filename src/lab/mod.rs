@@ -147,7 +147,7 @@ fn backtest(dir: &str, configs: &[&String], verbose: bool, allow_incomplete: boo
     for r in &reports {
         println!("{}", r.row());
         if r.unsettled > 0 {
-            println!("{:<22} ({} window(s) with shares couldn't be settled: no result)", "", r.unsettled);
+            println!("{:<22} ({} window(s) with shares not settled: result unknown or conflicting)", "", r.unsettled);
         }
     }
     println!("\nbrier: 0 = perfect, 0.25 = coin flip. 'brier' is our model, 'market' is the Up mid price.");
