@@ -59,6 +59,9 @@ pub(super) fn run(dir: &str, mut cfg: Config, allow_incomplete: bool) -> Result<
         "feed_errors": errors, "exclusions": report.exclusions,
         "forecasts_scored": report.forecasts, "windows_with_results": report.windows,
         "official_results": report.official, "unsettled": report.unsettled,
+        "estimated_results": report.estimated, "conflicting_results": report.conflicting,
+        "unknown_results": report.unknown, "unmatched_resolutions": report.unmatched,
+        "pnl": report.pnl, "est_pnl": report.est_pnl, "open_cost": report.open_cost,
     });
     let mut out = std::io::stdout().lock();
     serde_json::to_writer_pretty(&mut out, &manifest)?;

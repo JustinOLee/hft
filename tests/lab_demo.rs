@@ -20,6 +20,7 @@ fn synthetic_disconnect_and_recovery() {
     // 10 shares pay $10, cost $5 plus 10 * 0.05 * 0.5 * 0.5 = $0.125.
     assert_eq!(&fields[1..6], &["+4.88", "1", "0.12", "1", "1"]);
     assert!(row.contains("missing_book=2) ignored_deltas=1 dropped_orders=1"));
+    assert!(row.contains("official=1 estimated=0 conflicting=0 unknown=0 unmatched=0 est_pnl=+0.00 open_cost=0.00"));
     let csv = demo("export");
     let times: Vec<_> = csv.lines().skip(1).map(|l| l.split(',').next().unwrap()).collect();
     assert_eq!(times, ["1200000000000", "1203000000000"]);
