@@ -2,7 +2,10 @@
 
 Manager: Platform Engineering Manager, acting for Quantitative Research at the user's
 request. Started 2026-12-30 from `main` at `71742fc`. Integration branch:
-`claude/sprint-lag`. Quantitative Research should review the result.
+`claude/sprint-lag`. Quantitative Research reviewed the original analysis on 2026-12-30.
+The sections through Clarifications preserve the original plan. See the
+[review corrections](#deviations-and-review-corrections-2026-12-30) for limits
+on the planned execution and timing interpretations.
 
 **This plan was written before any trade was compared with the index.** Changes after
 that point go under "Deviations" with a reason.
@@ -123,8 +126,22 @@ From the review of the analysis code (`e2cae88`), which had run on synthetic dat
 
 ## Outcome, 2026-12-30
 
-**Not worth pursuing at our speed.** Primary test: −0.82 cents [−1.45, −0.31]. The price
-leads the index by about 100 ms. See the [results](../../experiments/kalshi-index-lag/RESULTS.md).
+Shelve the tested rule at the assumed fee. Primary held-out markout was
+−0.82 cents [−1.45, −0.31]. Gross markout was inconclusive. See the
+[results and input hashes](../../experiments/kalshi-index-lag/RESULTS.md).
 
-Deviations: 423 markets rather than 432, because nine were never listed. No change to the
-method after real data was seen. Quantitative Research has not yet reviewed this.
+## Deviations and review corrections, 2026-12-30
+
+- Responses contained 423 scheduled markets. Nine were absent for unknown
+  reasons. They were not replaced.
+- Quant reproduced the test JSON and identified a mismatch between the
+  frozen implementation and clarifications 1 and 2 at `e1ec935`. KL-01c
+  gives priority to an upper bound below 0.5 cents and requires a positive
+  side-balanced lower bound for a promising result. This post-analysis code
+  correction preserves the pre-study thresholds, sample and measured values.
+- The planned claim of a profit upper bound in Known limits is withdrawn.
+  A same-direction trade is a conditional price proxy. It establishes
+  neither executable fills nor an upper bound. The delay is a minimum.
+- The −100 ms correlation peak is relative to the modeled probability grid.
+  The seven-second shift reselects events and cannot verify clock alignment.
+  The separate live-book timing analysis remains unverified.

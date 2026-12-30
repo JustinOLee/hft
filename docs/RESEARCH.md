@@ -218,10 +218,13 @@ the real index.
 
 ### Update (2026-12-30): does Kalshi's price lag the index?
 
-No. It moves about 100 ms *before* the index, in 423 markets of trades and in live order
-books. Buying a quarter second after an index move lost 0.8¢ per contract after fees
-(95% range −1.45 to −0.31). The plan and the pass/fail rule were fixed before looking. See
-[the results](../experiments/kalshi-index-lag/RESULTS.md).
+KL-01 found a correlation peak with trade prices 100 ms earlier than the
+modeled probability on the tested grid. That timing alone cannot establish
+an executable lead. At a minimum 250 ms delay the estimated held-out
+markout was +0.30 cents before fees and −0.82 cents after the assumed fee
+(95% interval −1.45 to −0.31). Quant reproduced the test output. See
+[the results](../experiments/kalshi-index-lag/RESULTS.md) for the decision
+rule, fee sensitivity and conditional entry assumptions.
 
 ---
 

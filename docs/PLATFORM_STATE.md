@@ -14,7 +14,8 @@ work, and [ARCHITECTURE.md](ARCHITECTURE.md) explains the code.
 
 **Trustworthy replay:** the same recording gives the same result, with gaps and
 assumptions visible. Input checks, separate result types, and the paper ledger are
-in place. Next: realistic fills (P-05) and the rest of P-03. The index-lag study is finished, with no edge found.
+in place. Next: realistic fills (P-05) and the rest of P-03.
+KL-01 recommends shelving the tested taker rule under its fee assumption.
 
 No trading strategy has shown an edge after fees. That is a valid result, not a
 defect to fix ([research journal](RESEARCH.md)).
@@ -55,11 +56,13 @@ offline and use synthetic data.
 
 - **Settlement value:** Kalshi's final KXBTC15M value matched the mean of 60
   whole-second BRTI values in `[close − 60 s, close)`: 7 of 7 markets,
-  then 32 more plus one live market, then 423 of 423. Quantitative Research has not
-  reproduced these, and exact rounding and tie rules are unconfirmed.
-- **Kalshi prices do not lag BRTI.** Over 423 markets the price moved about 100 ms
-  *before* the index. Buying after index moves lost 0.8 cents per contract after fees
-  ([KL-01](../experiments/kalshi-index-lag/RESULTS.md)). Awaiting review by Quantitative Research.
+  then 32 more plus one live market. Quant independently checked 423
+  further matches in KL-01. Exact rounding and tie rules remain unconfirmed.
+- **KL-01 index lag.** The held-out markout for the tested 250 ms minimum
+  delay was −0.82 cents per contract after the assumed fee. The gross
+  result was inconclusive. Quant reproduced the test output. The observed
+  correlation peak cannot establish an executable lead. See the
+  [reviewed evidence and limitations](../experiments/kalshi-index-lag/RESULTS.md).
 - **Old backtests:** results in RESEARCH.md predate the current input checks,
   official-only profit, and early payouts. Rerun the baseline before comparing new numbers with them.
 - **Real recordings:** strict replay accepted all 360,000 events of a 15-minute

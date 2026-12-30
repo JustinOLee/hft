@@ -1,82 +1,92 @@
-# KL-01 result: Kalshi's price moves before the index, not after
+# KL-01 — Shelve the tested BRTI taker rule under the assumed fee
 
-Date: 2026-12-30. Plan: [KL-01](../../docs/tickets/KL-01-index-lag.md), written before any
-trade was compared with the index. Code frozen at `359b9cf`, then the test half was run once.
+The [plan](../../docs/tickets/KL-01-index-lag.md) fixed the sample and rule before
+analysis. The original run used `359b9cf`. On 2026-12-30 Quant Research reproduced
+the held-out output and identified two decision branches that missed the
+pre-study clarifications. Correcting them leaves this result unchanged.
 
-## Answer
+## Primary result
 
-**Not worth pursuing at our speed.** When the index (BRTI) moves the odds by 3 cents or
-more, KXBTC15M has already moved. Buying after an index move loses about 0.8 cents per
-contract after fees. The planned decision rule needed an upper bound of at least 0.5 cents;
-it was −0.31.
+The held-out estimate was **−0.815 cents per contract** after an assumed
+1.112-cent average entry fee. Its upper confidence bound of −0.309 falls below
+the planned 0.5-cent cutoff. **The fee assumption matters.** Before fees the
+estimate was +0.296 [−0.349, +0.783], inconclusive under the same thresholds.
+The unrounded entry fee of `0.07 × p × (1 − p)` dollars remains unverified.
 
-| Buy 0.25 s after the index's timestamp, cents per contract | First 18 days | Last 18 days (the test) |
+| M2, 250 ms minimum delay, cents per contract | First 18 days | Last 18 days |
 | --- | ---: | ---: |
 | Events | 2,329 | 2,600 |
-| Profit before fees, scored against prices 9–11 s later | −0.17 [−0.67, +0.29] | +0.30 [−0.35, +0.78] |
-| **After fees (primary test)** | −1.29 [−1.80, −0.84] | **−0.82 [−1.45, −0.31]** |
-| After fees, held to settlement | −0.62 [−1.71, +0.46] | −0.96 [−2.08, +0.16] |
+| Markout before fees | −0.17 [−0.67, +0.29] | +0.30 [−0.35, +0.78] |
+| Markout after fees | −1.29 [−1.80, −0.84] | −0.82 [−1.45, −0.31] |
+| Settlement after fees | −0.62 [−1.71, +0.46] | −0.96 [−2.08, +0.16] |
 
-Brackets are 95% intervals from resampling whole days. Average fee: 1.1 cents.
+Intervals use 2,000 bootstrap draws of whole UTC days. The entry proxy is the
+first same-direction trade at least 250 ms after an event and within the
+following second. Quant found all 2,600 test events had such a trade, with a
+median delay of 276 ms and a 95th percentile of 425 ms. Conditioning on
+someone else's trade can select unusual liquidity. It guarantees neither a
+fill nor a bound on achievable profit. Markout compares that entry with
+average trade prices 9–11 seconds later, shortened near close for 13 test
+events. The side-balanced check used 2,591 test entries with both sides
+present and returned −0.827 [−1.454, −0.311] cents after fees.
 
-## Timing
+## Timing and placebo
 
-| | Trades, 423 markets | Live order book, 3 markets |
-| --- | --- | --- |
-| Strongest match between index and price changes | price 100 ms **earlier** | price 100 ms **earlier** |
-| Correlation there (first / last 18 days) | 0.58 / 0.59 | 0.35 |
-| Correlation with price 300 ms or more later | under 0.04 | under 0.03 |
+On a 100 ms lag grid, the strongest correlation paired changes in trade prices
+with changes in the **modeled YES probability** `q` 100 ms later (0.575 train,
+0.585 test). This compares 200 ms changes using exchange timestamps and index
+labels. Clock offsets, the sampling grid and trade arrival times limit what
+we can infer. Adding an observed feed delay to the peak cannot establish
+a 160 ms trading advantage. The separate three-market live-book timing
+analysis lacks reproducible code in this PR and remains unverified.
 
-About 87–95% of an event's price move is finished at the index's own timestamp. The index
-then takes a further 56–58 ms to reach this VM. By the time we see it, the price is about
-160 ms ahead.
+Shifting the index seven seconds later selects a different set of events.
+The held-out placebo had 2,647 signals and 2,646 entry proxies, with a net
+markout of −0.877 cents versus −0.815 for the primary run. It cannot validate
+clock alignment. The final-minute subset was imprecise at −0.25 [−2.49, +1.47]
+for 513 test entries. Its placebo averaged +0.84 cents for 500 entries.
 
-The likely reason is that the index is computed from prices on several exchanges, and
-traders watching those exchanges directly act first. This study did not test that.
+## Coverage and settlement
 
-## The final minute
+- The sample covers 2026-11-24 through 2026-12-29, with 144 complete 5 Hz hours
+  and 6,257,479 trades. Responses contained 423 of 432 scheduled markets.
+  Why nine were absent is unknown. The original JSON field `not_listed`
+  means absent from the response. The design excluded closes at minute 15.
+- Quant independently checked all 567 normalized input hashes. The 60
+  whole-second samples in `[close − 60 s, close)` matched 423 closing values
+  to the cent with half-up rounding. Opening strikes and YES/NO results also
+  matched. None of the nine exact half-cent cases distinguished half-up from
+  half-even. There were no ties at the published strike.
+- For the shifted close window, 121 markets lacked the boundary sample.
+  Of the remaining 302, only four matched cents, yet all 302 matched the
+  outcome against the published strike. Outcomes alone cannot choose the grid.
+- Quant confirmed 924 of 924 aligned live and historical index values. This
+  separate sample has no overlap with the eight hours originally planned for
+  QR-001. Missing rule versions, revisions, receipt histories and a verified
+  restore keep that study open.
 
-Part of the settlement average is already known in the last minute, so this looked like the
-best chance. After fees, 0.25 s delay: −0.41 [−1.50, +0.59] and −0.25 [−2.49, +1.47].
-There is no sign of an edge, but with 385 and 513 events the range is wide. The placebo with
-the index 7 s late scored *higher* on the test half (+0.84), which shows how noisy it is.
+## Decision and limits
 
-## Data and checks
+Stop pursuing this specific taker signal under the tested delay and fee model.
+Resting orders and signals from the underlying exchanges were outside scope.
+No orders were placed. A new hypothesis needs a separate evaluation.
 
-- 423 of 432 planned markets, 2026-11-24 to 2026-12-29; 6,257,479 trades; 144 hours of
-  index values with no gaps. The other nine were never listed: three Thursday mornings.
-- The 60-second index average matched Kalshi's settlement value to the cent in **423 of 423**
-  markets, and the YES/NO result in all of them. This extends the evidence in E-01a.
-- Live and historical index values with the same timestamp were identical, 924 of 924.
-- The analysis found a planted 1-second delay in synthetic data and no profit where none
-  existed. The live-book timing used separate code.
+## Reproduce offline
 
-## What this does not show
-
-- That no edge exists in this market. It tests taking prices after index moves.
-- What a faster signal could do, such as watching the underlying exchanges directly. That
-  competes on speed with firms already doing it.
-- Anything about resting orders. Whoever quotes here faces traders who know about 100 ms
-  more than the index shows, so a maker using only the index would tend to be picked off.
-- The fee formula is unverified. It does not decide the answer: before fees, the result is
-  not distinguishable from zero.
-
-## Recommendation
-
-Stop work on index lag. Do not collect more BRTI recordings for it. Reopen only with a
-signal that leads the index, and measure that signal's lead over Kalshi's *price*, not over
-the index.
-
-## Reproduce
+Use the retained normalized history directory containing `sample.json`,
+`markets.json`, `index/` and `trades/`. Write to a fresh output directory.
+Keep private files out of Git. The original collection is described in the
+[fetch ticket](../../docs/tickets/KL-01a-fetch.md).
 
 ```sh
-python3 research/kl01_fetch.py --out DIR --hft PATH_TO_HFT --hft-cwd REPO
-python3 research/kl01_lag.py DIR --half train --json train.json
-python3 research/kl01_lag.py DIR --half test --json test.json
+python3 -B research/kl01_lag.py "$HISTORY" --half train --json "$OUT/train.json"
+python3 -B research/kl01_lag.py "$HISTORY" --half test --json "$OUT/test.json"
 ```
 
-The download takes about an hour; each half takes about a minute. Raw data stays out of Git.
-
-SHA-256: manifest `3bf8e7888df178cae17e10ea67533f287954f6fb121398cba63c369f51718bc0`,
-train.json `d731ef2c4870bc2c7bccd4d6a558336f4c74ec294cd0f1a7c21ae15e2b986aef`,
-test.json `ad4108bffc0f3ee80786efec2660c8b924adb5aeed063ca3d81ef3866dc9e8c7`.
+| File | SHA-256 |
+| --- | --- |
+| manifest.json | `3bf8e7888df178cae17e10ea67533f287954f6fb121398cba63c369f51718bc0` |
+| sample.json | `bb1614310efc8901d35a78f5e4a66cbbf1821d9c0cee1ab5ebdaf380ee9cac31` |
+| markets.json | `9014d7493b09a40dc4481a129418e2760012f38676d449436e535f9e3c5199d1` |
+| train.json | `d731ef2c4870bc2c7bccd4d6a558336f4c74ec294cd0f1a7c21ae15e2b986aef` |
+| test.json | `ad4108bffc0f3ee80786efec2660c8b924adb5aeed063ca3d81ef3866dc9e8c7` |
