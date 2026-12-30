@@ -1,7 +1,7 @@
 # KL-01a — Download the trades and index values for the lag study
 
 Manager and specialist: Platform Engineering Manager; historical data specialist.
-Status: assigned 2026-12-30. Branch: `claude/kl01a-fetch`, integrating into `claude/sprint-lag`.
+Status: done 2026-12-30, see [KL-01](KL-01-index-lag.md#outcome-2026-12-30). Branch: `claude/kl01a-fetch`, integrating into `claude/sprint-lag`.
 Owned files: `research/kl01_fetch.py`, `research/test_kl01_fetch.py`. Read-only: the rest.
 Network scope: read-only GET requests to Kalshi market data, as below. No orders, no
 WebSockets, no other hosts. The key may be used only through `hft get`.

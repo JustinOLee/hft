@@ -1,7 +1,7 @@
 # KL-01b — Measure how the market responds to the index
 
 Manager and specialist: Platform Engineering Manager; market microstructure specialist.
-Status: assigned 2026-12-30. Branch: `claude/kl01b-analysis`, integrating into `claude/sprint-lag`.
+Status: done 2026-12-30, see [KL-01](KL-01-index-lag.md#outcome-2026-12-30). Branch: `claude/kl01b-analysis`, integrating into `claude/sprint-lag`.
 Owned files: `research/kl01_lag.py`, `research/test_kl01_lag.py`. Read-only: the rest.
 Offline only. **Use synthetic data only.** Do not open the real download: the manager runs
 the finished code on it, so that results cannot shape the method.

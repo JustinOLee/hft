@@ -120,3 +120,11 @@ From the review of the analysis code (`e2cae88`), which had run on synthetic dat
    own receipt time together.
 6. **Ties.** An average equal to the strike settles YES (`greater_or_equal` in the market
    data), with the average rounded to cents.
+
+## Outcome, 2026-12-30
+
+**Not worth pursuing at our speed.** Primary test: −0.82 cents [−1.45, −0.31]. The price
+leads the index by about 100 ms. See the [results](../../experiments/kalshi-index-lag/RESULTS.md).
+
+Deviations: 423 markets rather than 432, because nine were never listed. No change to the
+method after real data was seen. Quantitative Research has not yet reviewed this.

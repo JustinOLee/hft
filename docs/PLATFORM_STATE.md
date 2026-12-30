@@ -14,8 +14,7 @@ work, and [ARCHITECTURE.md](ARCHITECTURE.md) explains the code.
 
 **Trustworthy replay:** the same recording gives the same result, with gaps and
 assumptions visible. Input checks, separate result types, and the paper ledger are
-in place. Next: realistic fills (P-05), the rest of P-03, and Kalshi captures near
-the strike.
+in place. Next: realistic fills (P-05) and the rest of P-03. The index-lag study is finished, with no edge found.
 
 No trading strategy has shown an edge after fees. That is a valid result, not a
 defect to fix ([research journal](RESEARCH.md)).
@@ -56,11 +55,11 @@ offline and use synthetic data.
 
 - **Settlement value:** Kalshi's final KXBTC15M value matched the mean of 60
   whole-second BRTI values in `[close − 60 s, close)`: 7 of 7 markets,
-  then 32 more plus one live market. Quantitative Research has not
-  reproduced those 32, and exact rounding and tie rules are unconfirmed.
-- **Whether Kalshi prices lag BRTI: unknown.** The only pilot had no usable
-  two-sided quotes in its final minute (0 of 58 pairs), and its recordings were
-  deleted.
+  then 32 more plus one live market, then 423 of 423. Quantitative Research has not
+  reproduced these, and exact rounding and tie rules are unconfirmed.
+- **Kalshi prices do not lag BRTI.** Over 423 markets the price moved about 100 ms
+  *before* the index. Buying after index moves lost 0.8 cents per contract after fees
+  ([KL-01](../experiments/kalshi-index-lag/RESULTS.md)). Awaiting review by Quantitative Research.
 - **Old backtests:** results in RESEARCH.md predate the current input checks,
   official-only profit, and early payouts. Rerun the baseline before comparing new numbers with them.
 - **Real recordings:** strict replay accepted all 360,000 events of a 15-minute
@@ -72,8 +71,6 @@ offline and use synthetic data.
 | Need | Blocks | Owner |
 | --- | --- | --- |
 | Retention plan for recordings | New BRTI and book collection | Platform and Quantitative Research |
-| Quote-age rule: results now appear with no limit and at 1 s; the final rule is not chosen | A fair lag study | Quantitative Research |
-| Late messages: a stall under 15 s or steady delay can look like price lag | A fair lag study | Platform; compare Kalshi timestamps with ours |
 | Recordings s1–s3 are not in the repository | Reanalysis; confirm they still exist | User |
 
 QR-001 (which index samples enter settlement) is open on `codex/qr-001`.

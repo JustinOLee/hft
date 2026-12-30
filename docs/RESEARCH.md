@@ -216,6 +216,15 @@ the real index.
 
 ---
 
+### Update (2026-12-30): does Kalshi's price lag the index?
+
+No. It moves about 100 ms *before* the index, in 423 markets of trades and in live order
+books. Buying a quarter second after an index move lost 0.8¢ per contract after fees
+(95% range −1.45 to −0.31). The plan and the pass/fail rule were fixed before looking. See
+[the results](../experiments/kalshi-index-lag/RESULTS.md).
+
+---
+
 ## Experiments on live recordings
 
 Recordings have every book change and Coinbase tick, so timing questions

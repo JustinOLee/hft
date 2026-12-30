@@ -105,7 +105,8 @@ reliability work. Reanalyze s3 only if retained inputs become available.
 is cut off. Rerun historical baselines with the same eligibility rules.
 BRTI captures are compressed and quote-age results are shown side by side
 ([E-01e](tickets/E-01e-brti-captures.md)). Captures fail if the connection goes silent
-([E-01f](tickets/E-01f-brti-liveness.md)). Measuring late delivery is still open.
+([E-01f](tickets/E-01f-brti-liveness.md)). The index-lag question
+is answered: Kalshi's price leads the index ([KL-01](../experiments/kalshi-index-lag/RESULTS.md)).
 
 ## P0 — establish trustworthy inputs and results
 
