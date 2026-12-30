@@ -5,6 +5,7 @@
 
 use serde::Deserialize;
 
+use super::assumptions::Fees;
 use crate::Error;
 
 #[derive(serde::Serialize, Deserialize, Debug, Clone)]
@@ -19,13 +20,15 @@ pub struct Config {
     // ---- Money ----
     /// Paper dollars to start with.
     pub budget: f64,
-    /// Fee for taking liquidity: `fee_rate * shares * price * (1 - price)`.
-    /// Polymarket's BTC 5- and 15-minute markets: 0.05 for takers, 0 for
-    /// makers (docs.polymarket.com/trading/fees). Kalshi uses 0.07.
-    pub fee_rate: f64,
-    /// Same formula for resting (maker) orders. Polymarket: 0. (It even
-    /// pays rebates to makers; we ignore those, to be conservative.)
-    pub maker_fee_rate: f64,
+    /// Which named fee schedule to charge (see assumptions.rs).
+    pub fee_schedule: String,
+    /// Override the schedule's fee for taking liquidity:
+    /// `fee_rate * shares * price * (1 - price)`. A run that sets this or
+    /// `maker_fee_rate` is labelled `custom`.
+    pub fee_rate: Option<f64>,
+    /// Same formula for resting (maker) orders. (Polymarket pays rebates to
+    /// makers; we ignore those, to be conservative.)
+    pub maker_fee_rate: Option<f64>,
 
     // ---- Strategy ----
     /// Only buy when fair value beats the price by at least this much ($).
@@ -78,8 +81,9 @@ impl Default for Config {
             name: "default".into(),
             strategy: "fair_value_taker".into(),
             budget: 1000.0,
-            fee_rate: 0.05,
-            maker_fee_rate: 0.0,
+            fee_schedule: super::assumptions::DEFAULT_SCHEDULE.into(),
+            fee_rate: None,
+            maker_fee_rate: None,
             edge: 0.05,
             shares: 10.0,
             max_shares: 100.0,
@@ -112,9 +116,10 @@ impl Config {
         if !self.vol_prior.powi(2).is_normal() {
             return Err("vol_prior squared is outside the supported range".into());
         }
+        let fees = self.fees()?;
         for (name, value, max) in [
-            ("edge", self.edge, 1.0), ("fee_rate", self.fee_rate, 1.0),
-            ("maker_fee_rate", self.maker_fee_rate, 1.0),
+            ("edge", self.edge, 1.0), ("fee_rate", fees.taker, 1.0),
+            ("maker_fee_rate", fees.maker, 1.0),
             ("no_trade_last_s", self.no_trade_last_s, super::feeds::WINDOW_S as f64),
         ] {
             if !(0.0..=max).contains(&value) {
@@ -141,6 +146,11 @@ impl Config {
         Ok(())
     }
 
+    /// The rates this config charges. An unknown `fee_schedule` is an error.
+    pub fn fees(&self) -> Result<Fees, Error> {
+        Fees::new(&self.fee_schedule, self.fee_rate, self.maker_fee_rate)
+    }
+
     pub fn load(path: &str) -> Result<Config, Error> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
         let mut cfg: Config = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
@@ -165,7 +175,7 @@ mod tests {
             Config { latency_ms: u64::MAX, ..cfg.clone() },
             Config { max_spot_age_ms: 0, ..cfg.clone() },
             Config { edge: f64::NAN, ..cfg.clone() },
-            Config { maker_fee_rate: -0.1, ..cfg.clone() },
+            Config { maker_fee_rate: Some(-0.1), ..cfg.clone() },
             Config { shares: f64::INFINITY, ..cfg.clone() },
             Config { maker_queue: "Back".into(), ..cfg.clone() },
             Config { vol_halflife_s: 0.0, ..cfg.clone() },
