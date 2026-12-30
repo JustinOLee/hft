@@ -16,19 +16,30 @@ from brti_history import compare
 from brti_response import describe, pairs
 
 
-def capture_logs(book_quiet=range(10, 40), book_seqs=None, ok=True, book_end=None):
+def capture_logs(book_quiet=range(10, 40), book_seqs=None, ok=True, book_end=None, heartbeats=True):
     """A synthetic one-minute capture as text. Index tick i arrives at 1000+i
-    seconds; the book changes 1 ms before each tick except those in book_quiet."""
+    seconds; the book changes 1 ms before each tick except those in book_quiet.
+    Both subscribe at 999 s and end at 1061 s. As Kalshi does, the book gets a
+    Ping after each 10 s without data, and here one after the last tick."""
     def line(ts, kind, data):
         return json.dumps(dict(ts=ts, kind=kind, data=data)) + "\n"
 
-    def log(channel, frames, end, ok=True):
-        text = line(1, "start", {"version": 1, "ticker": "T"})
-        text += line(2, "ws_in", json.dumps({"type": "subscribed", "msg": {"channel": channel, "sid": 1}}))
-        text += "".join(line(ts, "ws_in", json.dumps(frame)) for ts, frame in frames)
+    def log(channel, frames, end, ok=True, heartbeats=False):
+        heard = 999 * 10**9
+        text = line(1, "start", {"version": 1, "ticker": "T"}) + line(heard, "ws_out", "subscribe")
+        text += line(heard, "ws_in", json.dumps({"type": "subscribed", "msg": {"channel": channel, "sid": 1}}))
+        for ts, frame in frames + [(end, None)]:
+            while heartbeats and ts - heard > 10 * 10**9:
+                heard += 10 * 10**9
+                text += line(heard, "ws_ping", 9)
+            if frame:
+                text += line(ts, "ws_in", json.dumps(frame))
+                heard = ts
+        if heartbeats and end > 1060 * 10**9:
+            text += line(end - 10**8, "ws_ping", 9)
         return text + line(end, "capture_end", {"ok": ok})
 
-    end = 2000 * 10**9
+    end = 1061 * 10**9
     ticks, books = [], []
     for i in range(61):
         at, source = (1000 + i) * 10**9, 840000 + i * 1000
@@ -47,7 +58,7 @@ def capture_logs(book_quiet=range(10, 40), book_seqs=None, ok=True, book_end=Non
         books[n][1]["seq"] = seq
     if book_end:
         books = [b for b in books if b[0] < book_end]
-    return {"book": log("orderbook_delta", books, book_end or end, ok),
+    return {"book": log("orderbook_delta", books, book_end or end, ok, heartbeats),
             "brti": log("cfbenchmarks_value", ticks, end)}
 
 
@@ -266,6 +277,77 @@ class CaptureTest(unittest.TestCase):
             _, text = run_report(directory)
             rows = list(csv.DictReader(io.StringIO(text)))
             self.assertEqual([bool(r["bid"]) for r in rows], [True] * 50 + [False] * 11)
+
+    def rewrite_book(self, directory, frames, end, pings=()):
+        """Replace the book log: subscribed at 999 s, then the given times in seconds."""
+        lines = capture_logs()["book"].splitlines()
+        start, ack, snapshot = json.loads(lines[0]), json.loads(lines[2]), json.loads(lines[3])
+        events = [start, dict(ts=999 * 10**9, kind="ws_out", data="subscribe"), ack]
+        for n, at in enumerate(frames):
+            frame = json.loads(snapshot["data"])
+            frame["seq"] = n + 1
+            events.append(dict(ts=int(at * 10**9), kind="ws_in", data=json.dumps(frame)))
+        events += [dict(ts=int(at * 10**9), kind="ws_ping", data=9) for at in pings]
+        events.sort(key=lambda e: e["ts"])
+        events.append(dict(ts=int(end * 10**9), kind="capture_end", data={"ok": True}))
+        write_capture(directory, {"book": "".join(json.dumps(e) + "\n" for e in events)})
+
+    def test_book_silence_over_the_limit_is_rejected(self):
+        # 20 s of silence: before the first frame, between frames, at the end.
+        cases = {"start": ([1019, 1030], 1031, []), "middle": ([1000, 1020], 1026, [1025]),
+                 "end": ([1000], 1020, [])}
+        for name, (frames, end, pings) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                write_capture(directory, capture_logs())
+                self.rewrite_book(directory, frames, end, pings)
+                with self.assertRaisesRegex(ValueError, r"book.log.gz: book silent for 20.000 s"):
+                    report(directory, directory / "aligned.csv")
+                self.assertFalse((directory / "aligned.csv").exists())
+
+    def test_silence_exactly_at_the_limit_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            write_capture(directory, capture_logs())
+            self.rewrite_book(directory, [1000, 1015], 1030)
+            self.assertIn("longest book silence 15.000 s", run_report(directory)[0])
+            self.rewrite_book(directory, [1000, 1015.000001], 1030)
+            with self.assertRaisesRegex(ValueError, "book silent for 15.000 s"):
+                report(directory, None)
+
+    def test_old_capture_without_pings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            write_capture(directory, capture_logs(heartbeats=False))
+            with self.assertRaisesRegex(ValueError, "31.000 s.*liveness cannot be shown"):
+                report(directory, None)
+            write_capture(directory, capture_logs(book_quiet=(), heartbeats=False))
+            self.assertIn("longest book silence 1.001 s", run_report(directory)[0])
+
+    def test_quotes_are_blank_after_the_last_book_frame_or_ping(self):
+        # Last frame at 1040 s; the capture runs on to 1050 s without a sound.
+        for pings, kept in (([], 41), ([1045], 46)):
+            with self.subTest(pings=pings), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                write_capture(directory, capture_logs())
+                self.rewrite_book(directory, [999.5, 1012, 1025, 1040], 1050, pings)
+                rows = list(csv.DictReader(io.StringIO(run_report(directory)[1])))
+                # A tick at the very instant of the frame or Ping is still confirmed.
+                self.assertEqual([bool(r["bid"]) for r in rows], [True] * kept + [False] * (61 - kept))
+
+    def test_pings_change_neither_sequence_nor_book(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            write_capture(directory, capture_logs(book_quiet=()))
+            plain = run_report(directory)[1]
+            lines = []
+            for text in capture_logs(book_quiet=())["book"].splitlines():
+                lines.append(text)
+                event = json.loads(text)
+                if event["kind"] != "capture_end":
+                    lines.append(json.dumps(dict(ts=max(event["ts"], 999 * 10**9), kind="ws_ping", data=9)))
+            write_capture(directory, {"book": "\n".join(lines) + "\n"})
+            self.assertEqual(run_report(directory)[1], plain)
 
     def test_half_open_history_and_missing_second(self):
         with tempfile.TemporaryDirectory() as tmp:
