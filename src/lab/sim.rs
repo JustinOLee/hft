@@ -10,7 +10,9 @@
 //!      arriving after their pretend delay (latency_ms), markets closing and
 //!      the spot price going stale, each at its own time (see `advance`)
 //!   2. invalidate disconnected sources, then do the same for what is due at
-//!      exactly `now`, so a disconnect wins a tie with an arrival
+//!      exactly `now`, so a disconnect wins a tie with an arrival. If it is
+//!      recorded behind other events of that instant, the replay says so
+//!      before the first of them (see `boundary_ahead`)
 //!   3. apply the event: spot price, order book, new market, or resolution
 //!   4. once per `eval_ms`, ask the strategy what it wants
 //!
@@ -51,6 +53,12 @@ use crate::lab::vol::Vol;
 use crate::Error;
 
 const NS: u64 = 1_000_000_000;
+
+/// A connection starting, ending or failing: what we knew through it is lost.
+pub(super) fn is_boundary(ev: &Event) -> bool {
+    matches!(ev.kind, Kind::TcpClose(_) | Kind::WsClose | Kind::TcpConnect | Kind::TcpOpen)
+        || matches!(&ev.kind, Kind::Other(k, _) if k == "feed_error" || k == "ws_open")
+}
 
 /// Only trust a window's start price if we saw a spot tick within this many
 /// seconds of the start. (If recording began mid-window, we didn't.)
@@ -299,14 +307,16 @@ impl Sim {
         Ok(())
     }
 
-    pub fn update(&mut self, ev: &Event) -> Result<(), Error> {
+    /// Parse and apply one event. Commands use `MergedReader::replay`, which
+    /// also handles boundaries recorded behind other events of their instant.
+    #[cfg(test)]
+    fn update(&mut self, ev: &Event) -> Result<(), Error> {
         let msg = parse_message(ev)?;
         self.update_parsed(ev, msg.as_ref())
     }
 
-    /// Same as `update`, for callers that already parsed the message inside
-    /// the event (see `parse_message`). A sweep parses each message once and
-    /// hands it to many simulators.
+    /// Apply one event, given the message inside it (see `parse_message`). A
+    /// sweep parses each message once and hands it to many simulators.
     pub(super) fn update_parsed(&mut self, ev: &Event, msg: Option<&Value>) -> Result<(), Error> {
         // With no latency an order is due at the event it was decided on, and
         // it arrives before the next one, even one with the same timestamp.
@@ -316,9 +326,7 @@ impl Sim {
         self.advance(ev.ts.saturating_sub(1));
         // A connection boundary wins ties with simulated arrivals. An
         // interrupted order cannot resume with the next session's depth.
-        if matches!(ev.kind, Kind::TcpClose(_) | Kind::WsClose | Kind::TcpConnect | Kind::TcpOpen)
-            || matches!(&ev.kind, Kind::Other(k, _) if k == "feed_error" || k == "ws_open")
-        {
+        if is_boundary(ev) {
             self.invalidate(ev.conn);
         }
         self.advance(ev.ts);
@@ -441,6 +449,33 @@ impl Sim {
         self.exclusions.dropped_orders += (self.pending.len() + self.resting.len()) as u64;
         self.pending.clear();
         self.resting.clear();
+    }
+
+    /// A connection is lost at `t`, but other events of that instant come
+    /// first. Drop now the orders those events would otherwise let arrive or
+    /// end at `t`: arriving, being canceled, or in a market that closes. All
+    /// count as dropped, as they do when the boundary itself comes first.
+    ///
+    /// The books, live bids and orders due later wait for the boundary, so
+    /// trades and snapshots recorded before it still count. `now` stays as it
+    /// is, because no recorded event has been applied.
+    pub(super) fn boundary_ahead(&mut self, t: u64, conn: u64) {
+        // The connections whose loss makes `invalidate` or `expire` drop orders.
+        let loses_orders = match conn {
+            0 | POLY_WS_CONN => true,
+            COINBASE_CONN => self.spot_source != SpotSource::Kraken,
+            KRAKEN_CONN => self.spot_source != SpotSource::Coinbase,
+            _ => false,
+        };
+        if !loses_orders { return; }
+        self.advance(self.now); // with no latency: decided on the last event
+        self.advance(t.saturating_sub(1));
+        let windows = &self.windows;
+        let open = |start: &u64| windows.get(start).is_none_or(|w| t < w.end * NS);
+        let before = self.pending.len() + self.resting.len();
+        self.pending.retain(|p| p.due > t && open(&p.window));
+        self.resting.retain(|r| (r.live || r.live_from > t) && r.dead_from > t && open(&r.window));
+        self.exclusions.dropped_orders += (before - self.pending.len() - self.resting.len()) as u64;
     }
 
     fn invalidate(&mut self, conn: u64) {

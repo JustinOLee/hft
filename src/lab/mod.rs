@@ -38,7 +38,6 @@ mod source;
 mod audit;
 
 use crate::eventlog::now_nanos;
-use crate::queue::EventReader;
 use crate::Error;
 
 const USAGE: &str = "usage: hft lab record [--minutes N] [--feeds coinbase,kraken,polymarket] [DIR]\n       hft lab backtest [-v] [--allow-incomplete] DIR CONFIG.json...\n       hft lab export [--allow-incomplete] DIR CONFIG.json > out.csv\n       hft lab audit [--allow-incomplete] DIR CONFIG.json";
@@ -93,9 +92,7 @@ pub fn cli(args: &[String]) -> Result<(), Error> {
             let mut sim = sim::Sim::new(cfg)?;
             sim.export_to(Box::new(std::io::BufWriter::new(std::io::stdout())))?;
             let mut events = merge::MergedReader::open_dir(dir, allow_incomplete)?;
-            while let Some(ev) = events.next_event()? {
-                sim.update(&ev)?;
-            }
+            events.replay(std::slice::from_mut(&mut sim))?;
             let r = sim.finish()?;
             eprintln!("exported; {} windows with results", r.windows);
             warn_fee_mismatch(r.fee_mismatch);
@@ -136,17 +133,8 @@ fn backtest(dir: &str, configs: &[&String], verbose: bool, allow_incomplete: boo
         first_in_line |= cfg.strategy == "fair_value_maker" && cfg.maker_queue == "front";
         sims.push(sim::Sim::new(cfg)?);
     }
-    // Read (and parse) the session ONCE, handing each event to every
-    // config's simulator. Parsing is most of the work, so a sweep of 20
-    // configs costs little more than one. The sims share nothing, so each
-    // gets exactly the result it would get alone.
     let mut events = merge::MergedReader::open_dir(dir, allow_incomplete)?;
-    while let Some(ev) = events.next_event()? {
-        let msg = sim::parse_message(&ev)?;
-        for sim in &mut sims {
-            sim.update_parsed(&ev, msg.as_ref())?;
-        }
-    }
+    events.replay(&mut sims)?;
     let reports: Vec<sim::Report> = sims.into_iter().map(|s| s.finish()).collect::<Result<_, _>>()?;
 
     warn_fee_mismatch(reports.iter().map(|r| r.fee_mismatch).max().unwrap_or(0));

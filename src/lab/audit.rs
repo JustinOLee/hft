@@ -1,6 +1,6 @@
 //! Offline audit of a closed session. Extra hashing passes stay out of backtests.
 use super::{config::Config, merge::MergedReader, sim::Sim};
-use crate::{queue::EventReader, Error};
+use crate::Error;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{io::{Read, Write}, path::Path, process::Command};
@@ -30,9 +30,7 @@ pub(super) fn run(dir: &str, mut cfg: Config, allow_incomplete: bool) -> Result<
     let mut events = MergedReader::open_dir(dir, allow_incomplete)?;
     let before = events.sources.iter().map(|s| fingerprint(Path::new(&s.path)))
         .collect::<Result<Vec<_>, _>>()?;
-    while let Some(ev) = events.next_event()? {
-        sim.update(&ev)?;
-    }
+    events.replay(std::slice::from_mut(&mut sim))?;
     let report = sim.finish()?;
     let mut files = Vec::new();
     let mut legacy = false;

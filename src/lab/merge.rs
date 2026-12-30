@@ -9,6 +9,7 @@
 
 use crate::event::Event;
 use crate::queue::EventReader;
+use super::sim::{is_boundary, parse_message, Sim};
 use super::source::Source;
 use crate::Error;
 
@@ -79,10 +80,48 @@ impl MergedReader {
         Ok(MergedReader { sources, heads, owners: [None; 3], cutoff_ns: None })
     }
 
-    fn take_earliest(&mut self) -> Result<Option<Event>, Error> {
+    /// Run the whole session through every simulator. Each message is parsed
+    /// ONCE, and parsing is most of the work, so a sweep of 20 configs costs
+    /// little more than one. The sims share nothing, so each gets exactly the
+    /// result it would get alone.
+    ///
+    /// A lost connection beats an order arriving at the same instant, even if
+    /// other events of that instant were recorded first. So we collect all the
+    /// events of one timestamp and tell the sims which connections it loses,
+    /// then apply the events in recorded order. Moving the boundary itself
+    /// could let an older snapshot restore the book it lost.
+    pub(super) fn replay(&mut self, sims: &mut [Sim]) -> Result<(), Error> {
+        while let Some(first) = self.next_event()? {
+            let ts = first.ts;
+            let mut tied = vec![first];
+            // Records after a cut-off must not affect the result.
+            while self.cutoff_ns.is_none() && self.earliest().is_some_and(|(t, _)| t == ts) {
+                tied.extend(self.take_earliest()?);
+            }
+            // A boundary that comes first needs no help.
+            for ev in tied.iter().skip(1).filter(|ev| is_boundary(ev)) {
+                for sim in sims.iter_mut() {
+                    sim.boundary_ahead(ts, ev.conn);
+                }
+            }
+            for ev in &tied {
+                let msg = parse_message(ev)?;
+                for sim in sims.iter_mut() {
+                    sim.update_parsed(ev, msg.as_ref())?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Time and source of the next event.
+    fn earliest(&self) -> Option<(u64, usize)> {
         // (ts, index): comparing tuples compares ts first, then index.
-        let earliest = self.heads.iter().enumerate().filter_map(|(i, h)| h.as_ref().map(|e| (e.ts, i))).min();
-        let Some((_, i)) = earliest else { return Ok(None) };
+        self.heads.iter().enumerate().filter_map(|(i, h)| h.as_ref().map(|e| (e.ts, i))).min()
+    }
+
+    fn take_earliest(&mut self) -> Result<Option<Event>, Error> {
+        let Some((_, i)) = self.earliest() else { return Ok(None) };
         let ev = self.heads[i].take().expect("selected nonempty head");
         // Identify streams by connection too, so a renamed copy cannot
         // double-count trades. The recorder puts both Poly connections together.
