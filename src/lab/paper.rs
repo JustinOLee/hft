@@ -131,14 +131,17 @@ impl Paper {
         Some(fill)
     }
 
-    /// A resting (maker) order got `shares` filled at exactly `price`.
-    /// Makers pay `maker_fee_rate` (0 on Polymarket). Limited by cash.
-    pub fn fill_maker(&mut self, ts: u64, window: u64, outcome: Outcome, price: f64, shares: f64, maker_fee_rate: f64) -> Option<Fill> {
+    /// A resting (maker) order got `cents` hundredths of a share filled at
+    /// exactly `price`. Makers pay `maker_fee_rate` (0 on Polymarket).
+    /// Limited by cash, so the fill may be smaller than asked.
+    pub fn fill_maker(&mut self, ts: u64, window: u64, outcome: Outcome, price: f64, cents: i64, maker_fee_rate: f64) -> Option<Fill> {
         let per_share = price + maker_fee_rate * price * (1.0 - price);
-        let n = ((shares.min(self.cash / per_share)) * 100.0).floor() / 100.0;
-        if n <= 0.0 {
+        // No float allowance for cash: rounding up could overdraw.
+        let n = cents.min((self.cash / per_share * 100.0).floor() as i64);
+        if n <= 0 {
             return None;
         }
+        let n = n as f64 / 100.0;
         let fee = maker_fee_rate * n * price * (1.0 - price);
         self.cash -= n * price + fee;
         self.fees += fee;

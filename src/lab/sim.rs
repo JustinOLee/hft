@@ -166,7 +166,8 @@ struct Resting {
     window: u64,
     outcome: Outcome,
     price: f64,
-    remaining: f64,
+    /// Hundredths of a share still on order.
+    remaining: i64,
     /// Hundredths of a share that others will buy before we do. Set on
     /// arrival, only reduced by sellers, and always 0 in the "front" queue.
     ahead: i64,
@@ -481,7 +482,7 @@ impl Sim {
         let before = self.pending.len() + self.resting.len();
         self.pending.retain(|p| p.window != window);
         // A spent order (remaining 0) is removed but was not "dropped".
-        let spent = self.resting.iter().filter(|r| r.window == window && r.remaining <= 0.0).count();
+        let spent = self.resting.iter().filter(|r| r.window == window && r.remaining == 0).count();
         self.resting.retain(|r| r.window != window);
         self.exclusions.dropped_orders += (before - self.pending.len() - self.resting.len() - spent) as u64;
     }
@@ -596,7 +597,7 @@ impl Sim {
         if !self.resting.is_empty() {
             self.check_book_crosses();
             // A spent order is done, not waiting to be dropped by a later gap.
-            self.resting.retain(|r| r.remaining > 0.0);
+            self.resting.retain(|r| r.remaining > 0);
         }
     }
 
@@ -611,11 +612,12 @@ impl Sim {
         let Some(&(window, traded)) = m["asset_id"].as_str().and_then(|a| self.tokens.get(a)) else { return };
         if !self.windows[&window].ready() { return; }
         let num = |k: &str| m[k].as_str().and_then(|s| s.parse::<f64>().ok());
-        let (Some(price), Some(mut size)) = (num("price"), num("size")) else { return };
+        let (Some(price), Some(size)) = (num("price"), num("size")) else { return };
+        let mut size = to_cents(size);
         let side = m["side"].as_str().unwrap_or("");
         let mut fills = Vec::new();
         for (i, r) in self.resting.iter_mut().enumerate() {
-            if r.window != window || !r.live || r.remaining <= 0.0 || size <= 0.0 {
+            if r.window != window || !r.live || r.remaining == 0 || size == 0 {
                 continue;
             }
             let hits = if r.outcome == traded {
@@ -626,11 +628,9 @@ impl Sim {
             if hits {
                 // Those ahead of us are served first, and what they buy is
                 // not there for our other orders either.
-                let used = to_cents(size).min(r.ahead);
-                if used > 0 {
-                    r.ahead -= used;
-                    size = (to_cents(size) - used) as f64 / 100.0;
-                }
+                let used = size.min(r.ahead);
+                r.ahead -= used;
+                size -= used;
                 let n = size.min(r.remaining);
                 size -= n;
                 fills.push((i, n));
@@ -650,7 +650,7 @@ impl Sim {
     fn check_book_crosses(&mut self) {
         for i in 0..self.resting.len() {
             let r = &self.resting[i];
-            if !r.live || r.remaining <= 0.0 {
+            if !r.live || r.remaining == 0 {
                 continue;
             }
             let (window, outcome, limit) = (r.window, r.outcome, to_ticks(r.price));
@@ -665,26 +665,15 @@ impl Sim {
             let used = new.min(r.ahead);
             r.ahead -= used;
             r.counted += used;
-            let (counted, before) = (r.counted, to_cents(r.remaining));
+            let (counted, before) = (r.counted, r.remaining);
             if used > 0 {
                 self.count_for_others(i, used);
             }
             let want = (new - used).min(before);
             if want == 0 {
-                // Offered, but less than a hundredth is left to buy: done.
-                if new > used {
-                    self.resting[i].remaining = 0.0;
-                }
                 continue;
             }
-            // The nudge stops `fill_maker` rounding 0.29 down to 0.28 and
-            // leaving a hundredth that looks unbought.
-            let filled = to_cents(self.fill_resting(i, want as f64 / 100.0 + 1e-9));
-            // Short of cash ends the order, which releases what it reserved.
-            // What stays gets the same nudge: a later trade fill rounds down,
-            // and 34.12 - 23 is just under 11.12 in floating point.
-            let left = before - want;
-            self.resting[i].remaining = if filled < want || left == 0 { 0.0 } else { left as f64 / 100.0 + 1e-9 };
+            let filled = self.fill_resting(i, want);
             let book = self.windows.get_mut(&window).expect("exists").book_mut(outcome);
             take_offered(book, limit, counted, filled);
         }
@@ -703,20 +692,25 @@ impl Sim {
         }
     }
 
-    /// `n` shares of resting order `i` traded. Returns the shares paid for.
-    fn fill_resting(&mut self, i: usize, n: f64) -> f64 {
-        let r = &mut self.resting[i];
-        r.remaining -= n;
+    /// `n` hundredths of a share of resting order `i` traded. Returns how
+    /// many were paid for. Short of cash ends the order, which releases what
+    /// it reserved.
+    fn fill_resting(&mut self, i: usize, n: i64) -> i64 {
+        let r = &self.resting[i];
         let (window, outcome, price) = (r.window, r.outcome, r.price);
         #[cfg(test)]
         let seq = r.seq;
-        let Some(f) = self.paper.fill_maker(self.now, window, outcome, price, n, self.fees.maker) else { return 0.0 };
+        let fill = self.paper.fill_maker(self.now, window, outcome, price, n, self.fees.maker);
+        let filled = fill.as_ref().map_or(0, |f| to_cents(f.shares));
+        let r = &mut self.resting[i];
+        r.remaining = if filled < n { 0 } else { r.remaining - filled };
+        let Some(f) = fill else { return 0 };
         #[cfg(test)]
         self.maker_log.push((seq, f.shares));
         if self.cfg.verbose {
             println!("{} MAKER  {:?} {} @ {:.3}", self.now, f.outcome, f.shares, f.avg_price);
         }
-        f.shares
+        filled
     }
 
     fn book_mut(&mut self, token: Option<&str>) -> Option<&mut PmBook> {
@@ -843,6 +837,9 @@ impl Sim {
             self.next_seq += 1;
             let seq = self.next_seq;
             if intent.maker {
+                // Resting orders are whole hundredths; dust is not ordered.
+                let remaining = to_cents(shares);
+                if remaining == 0 { continue; }
                 self.resting.push(Resting {
                     live_from: due,
                     dead_from: u64::MAX,
@@ -850,7 +847,7 @@ impl Sim {
                     window: start,
                     outcome: intent.outcome,
                     price: intent.limit,
-                    remaining: shares,
+                    remaining,
                     ahead: 0,
                     counted: 0,
                     live: false,
@@ -870,14 +867,14 @@ impl Sim {
             .fold(0.0, |sum, p| sum + p.intent.shares);
         self.resting.iter()
             .filter(|r| r.window == window && r.outcome == outcome)
-            .fold(taking, |sum, r| sum + r.remaining)
+            .fold(taking, |sum, r| sum + r.remaining as f64 / 100.0)
     }
 
     /// Cash that unfilled orders could still cost, at their worst prices.
     fn reserved(&self) -> f64 {
         let taking = self.pending.iter()
             .fold(0.0, |sum, p| sum + p.intent.shares * self.worst_cost(p.intent.limit, false));
-        self.resting.iter().fold(taking, |sum, r| sum + r.remaining * self.worst_cost(r.price, true))
+        self.resting.iter().fold(taking, |sum, r| sum + r.remaining as f64 / 100.0 * self.worst_cost(r.price, true))
     }
 
     /// The most one share can cost, fee included, at any price this order
@@ -1841,7 +1838,7 @@ mod tests {
             sim.update(&ticker(sec, 70_000.0)).unwrap();
         }
         sim.update(&poly(1002.5, offers("U", &[("0.40", "10")]))).unwrap();
-        assert_eq!((sim.resting.len(), sim.resting[0].remaining, sim.paper.fills.len()), (1, 10.0, 1));
+        assert_eq!((sim.resting.len(), sim.resting[0].remaining, sim.paper.fills.len()), (1, 1000, 1));
         // 3 more are offered: the bid gets exactly those, and keeps the rest.
         sim.update(&poly(1003.0, offers("U", &[("0.40", "13")]))).unwrap();
         assert_eq!(bought(&sim), [(10.0, 0.40), (3.0, 0.40)]);
@@ -2409,7 +2406,7 @@ mod tests {
         }
         // 40 new shares: 20 finish the line, 20 are ours.
         send(&mut sim, 1000.6, change("U", "SELL", "0.41", "70"));
-        assert_eq!((ahead(&sim), got(&sim), sim.resting[0].remaining), (vec![0.0], vec![20.0], 10.0 + 1e-9));
+        assert_eq!((ahead(&sim), got(&sim), sim.resting[0].remaining), (vec![0.0], vec![20.0], 1000));
         // Those in line bought from the offer, not us: only our 20 are taken.
         assert_eq!(sim.windows[&1000].up.available_asks().next(), Some((410, 5000)));
         send(&mut sim, 1000.7, change("U", "SELL", "0.41", "70"));
@@ -2510,6 +2507,32 @@ mod tests {
             sim.paper.cash = 100.0;
             send(&mut sim, 1000.4, change("U", "SELL", "0.40", "40"));
             assert_eq!(got(&sim), bought, "{queue}: filled again");
+        }
+    }
+
+    /// PR-10: fractions are exact in trades and crosses, and nothing is left.
+    #[test]
+    fn fractional_maker_fills_leave_no_remainder() {
+        // At 42c, above the 40c bid, so an offer at 41c does not cross the book.
+        for first in [sale("U", "SELL", "0.41", "50.29"), change("U", "SELL", "0.41", "50.29")] {
+            let mut sim = resting("back", &[("0.40", "50")], vec![bid(10.0, 0.42)]);
+            send(&mut sim, 1000.3, first);
+            assert_eq!((got(&sim), sim.resting[0].remaining), (vec![0.29], 971));
+            send(&mut sim, 1000.4, sale("U", "SELL", "0.40", "10"));
+            assert_eq!((got(&sim), sim.resting.len(), sim.reserved()), (vec![0.29, 9.71], 0, 0.0));
+        }
+    }
+
+    /// Short of cash, a trade fills what it can and ends the order, as a
+    /// cross does.
+    #[test]
+    fn a_trade_cut_short_by_cash_ends_the_order() {
+        for (cash, bought) in [(1.0, vec![2.5]), (0.0, vec![])] {
+            let mut sim = resting("front", &[], vec![bid(10.0, 0.40)]);
+            sim.paper.cash = cash;
+            send(&mut sim, 1000.3, sale("U", "SELL", "0.40", "5"));
+            assert_eq!((got(&sim), sim.resting.len(), sim.reserved()), (bought, 0, 0.0));
+            assert!(sim.paper.cash >= 0.0);
         }
     }
 
@@ -2645,7 +2668,7 @@ mod tests {
         assert!(cash >= 0.0 && reserved >= 0.0 && reserved <= cash + 1e-6, "{at}: {cash} {reserved}");
         let settled: f64 = sim.windows.values().map(|w| w.paid - w.paid_cost).sum();
         assert!((cash + sim.paper.open_cost() - budget - settled).abs() < 1e-5, "{at}");
-        assert!(sim.resting.iter().all(|r| r.remaining > 0.0 && r.ahead >= 0 && r.counted >= 0), "{at}");
+        assert!(sim.resting.iter().all(|r| r.remaining > 0 && r.ahead >= 0 && r.counted >= 0), "{at}");
     }
 
     /// AC10: many orders at once. The same order is compared at every event,
