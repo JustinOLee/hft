@@ -22,7 +22,7 @@
 //! Kalshi has a similar market (KXBTC15M, every 15 minutes).
 
 use std::collections::BTreeSet;
-use std::io;
+use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -52,54 +52,84 @@ const POLY_REST_HOST: &str = "gamma-api.polymarket.com";
 /// Every feed the recorder knows, in the default order.
 pub const ALL_FEEDS: &[&str] = &["coinbase", "kraken", "polymarket"];
 
-// The CLI runs one recorder per process. The handler only stores a flag.
+// The CLI runs one recorder per process. Ctrl-C (SIGINT), a stopped VM
+// (SIGTERM) and a closed terminal (SIGHUP) all set this flag, and the workers
+// then finish their files. The handler does nothing else: almost nothing else
+// is safe to do inside a signal handler.
 //
-// An in-flight blocking call must return before its worker can see that flag
-// and finish the compressor. WebSocket reads time out after 1 s, but DNS,
-// TCP connect, TLS and WebSocket handshakes, HTTP requests and socket writes
-// have no timeout of ours, so a silent server can hold a worker indefinitely.
-// A second Ctrl-C therefore kills the process (SA_RESETHAND), leaving any
-// unfinished log without its feed_end and gzip trailer.
+// An in-flight blocking call must return before its worker can see the flag.
+// WebSocket reads time out after 1 s, but DNS, TCP connect, TLS and WebSocket
+// handshakes, HTTP requests and socket writes have no timeout of ours, so a
+// silent server can hold a worker indefinitely. A second Ctrl-C, or a second
+// SIGTERM, therefore kills the process (SA_RESETHAND), leaving any unfinished
+// log without its feed_end and gzip trailer. SIGHUP never does: closing one
+// terminal can deliver it twice, from the kernel and from the shell.
 static STOP: AtomicBool = AtomicBool::new(false);
 
+/// `eprintln!` panics if the write fails, and after a hangup every write to the
+/// terminal does. That panic would lose a recording, so drop the message instead.
+macro_rules! say {
+    ($($arg:tt)*) => {{ let _ = writeln!(io::stderr(), $($arg)*); }};
+}
+
+/// The signals that stop a recording, each with its `sigaction` flags.
 #[cfg(unix)]
-struct InterruptHandler(libc::sigaction);
+const STOP_SIGNALS: [(libc::c_int, libc::c_int); 3] =
+    [(libc::SIGINT, libc::SA_RESETHAND), (libc::SIGTERM, libc::SA_RESETHAND), (libc::SIGHUP, 0)];
+
+/// The dispositions we replaced. Dropping this puts them back.
+#[cfg(unix)]
+struct SignalHandlers(Vec<(libc::c_int, libc::sigaction)>);
 
 #[cfg(unix)]
-impl InterruptHandler {
-    fn install() -> io::Result<Self> {
-        extern "C" fn interrupt(_: libc::c_int) {
+impl SignalHandlers {
+    fn install(signals: &[(libc::c_int, libc::c_int)]) -> io::Result<Self> {
+        extern "C" fn stop(_: libc::c_int) {
             STOP.store(true, Ordering::Relaxed);
         }
 
-        // SAFETY: initialize an empty mask and a static C handler with the
-        // one-argument SIGINT signature. SA_RESETHAND restores the default
-        // action after the first signal. Save the old disposition
-        // for restoration once all recorder threads have exited.
-        unsafe {
-            let mut action: libc::sigaction = std::mem::zeroed();
-            let mut previous = std::mem::zeroed();
-            action.sa_sigaction = interrupt as *const () as libc::sighandler_t;
-            action.sa_flags = libc::SA_RESETHAND;
-            if libc::sigemptyset(&mut action.sa_mask) != 0
-                || libc::sigaction(libc::SIGINT, &action, &mut previous) != 0
-            {
-                return Err(io::Error::last_os_error());
+        // Filled one signal at a time, so an early return restores the others.
+        let mut installed = Self(Vec::new());
+        for &(signal, flags) in signals {
+            // SAFETY: an all-zero sigaction is a valid value to be overwritten
+            // or filled in. The handler is a static C function with the
+            // one-argument signature, and it only stores to an atomic.
+            unsafe {
+                let mut previous: libc::sigaction = std::mem::zeroed();
+                if libc::sigaction(signal, std::ptr::null(), &mut previous) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                // `nohup` ignores SIGHUP so the program outlives its terminal.
+                if signal == libc::SIGHUP && previous.sa_sigaction == libc::SIG_IGN {
+                    continue;
+                }
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = stop as *const () as libc::sighandler_t;
+                action.sa_flags = flags;
+                if libc::sigemptyset(&mut action.sa_mask) != 0
+                    || libc::sigaction(signal, &action, std::ptr::null_mut()) != 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                installed.0.push((signal, previous));
             }
-            Ok(Self(previous))
         }
+        Ok(installed)
     }
 }
 
 #[cfg(unix)]
-impl Drop for InterruptHandler {
+impl Drop for SignalHandlers {
     fn drop(&mut self) {
-        // SAFETY: install obtained this action from sigaction for SIGINT.
-        unsafe { libc::sigaction(libc::SIGINT, &self.0, std::ptr::null_mut()); }
+        for (signal, previous) in &self.0 {
+            // SAFETY: sigaction itself returned this action for this signal.
+            unsafe { libc::sigaction(*signal, previous, std::ptr::null_mut()); }
+        }
     }
 }
 
-/// Record until `minutes` have passed (or until Ctrl-C on Unix).
+/// Record until `minutes` have passed (or, on Unix, until Ctrl-C, SIGTERM or
+/// SIGHUP).
 ///
 /// `feeds` picks which feeds to record. Each writes its own file, so a feed
 /// can even be added to a session that's already being recorded, by a
@@ -133,17 +163,17 @@ fn record_with(
     }).transpose()?;
     STOP.store(false, Ordering::Relaxed);
     #[cfg(unix)]
-    let _handler = InterruptHandler::install()?;
+    let _handlers = SignalHandlers::install(&STOP_SIGNALS)?;
     #[cfg(not(unix))]
-    eprintln!("warning: clean Ctrl-C shutdown requires Unix. Use --minutes to finalize logs.");
+    say!("warning: clean Ctrl-C shutdown requires Unix. Use --minutes to finalize logs.");
     std::fs::create_dir_all(dir)?;
     // One small "start" file per recorder process (named by its start time,
     // so a second recorder in the same folder doesn't collide).
     let mut session = EventLog::create(&format!("{dir}/session-{}.log", now_s()))?;
     session.write(SESSION_CONN, "start", json!({ "feed_schema": 1, "window_s": WINDOW_S, "minutes": minutes, "feeds": feeds }))?;
-    eprintln!("recording {feeds:?} to {dir}/ {}", minutes.map_or("until Ctrl-C".into(), |m| format!("for {m} min")));
+    say!("recording {feeds:?} to {dir}/ {}", minutes.map_or("until Ctrl-C".into(), |m| format!("for {m} min")));
     #[cfg(unix)]
-    eprintln!("Ctrl-C stops and finalizes the logs; a second Ctrl-C kills without finalizing.");
+    say!("Ctrl-C, SIGTERM or a hangup (unless ignored, as under nohup) stops and finalizes the logs; a second Ctrl-C or SIGTERM kills without finalizing.");
 
     // Finish opening every sink before any network worker starts.
     let logs = feeds.iter().map(|feed| EventLog::create_lab(&format!("{dir}/{feed}.log.gz")))
@@ -182,7 +212,7 @@ fn record_with(
     if !failures.is_empty() {
         return Err(failures.join(", ").into());
     }
-    eprintln!("done: {dir}/");
+    say!("done: {dir}/");
     Ok(())
 }
 
@@ -227,7 +257,7 @@ fn keep_running(
             Ok(()) => backoff = Duration::from_secs(1),
             Err(e) if log.lab_failed() => return Err(e),
             Err(e) => {
-                eprintln!("{name}: {e}; retrying in {backoff:?}");
+                say!("{name}: {e}; retrying in {backoff:?}");
                 log.write(conn, "feed_error", json!(e.to_string()))?;
                 wait(backoff, deadline);
                 backoff = (backoff * 2).min(Duration::from_secs(30));
@@ -305,7 +335,7 @@ fn ws_read(log: &mut EventLog, conn: u64, ws: &mut Ws, dog: &mut Watchdog) -> Re
             Err("server closed the websocket".into())
         }
         Ok(_) => Ok(None),
-        // Interrupted: Ctrl-C happened to land on this thread. Not a failure.
+        // Interrupted: a stop signal happened to land on this thread. Not a failure.
         Err(tungstenite::Error::Io(e))
             if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) =>
         {
@@ -498,7 +528,7 @@ impl Polymarket {
         let Some(last_end) = last_end else { return Ok(()) };
         let give_up = Instant::now() + Duration::from_secs(480);
         // Settlement takes about 5 minutes after a window ends (measured).
-        eprintln!("polymarket: waiting for the last windows to settle (up to 8 min)...");
+        say!("polymarket: waiting for the last windows to settle (up to 8 min)...");
         while !stopping(Some(give_up)) {
             let pending = self.announced.iter().any(|s| s + WINDOW_S <= last_end && !self.resolved.contains(s));
             if !pending {
@@ -507,7 +537,7 @@ impl Polymarket {
             // Pretend it's later so recently ended windows are asked about too.
             if let Err(e) = check(self, log, now_s() + 60, Some(give_up)) {
                 if log.lab_failed() { return Err(e); }
-                eprintln!("polymarket: {e}");
+                say!("polymarket: {e}");
             }
             wait(Duration::from_secs(20), Some(give_up));
         }
@@ -533,7 +563,7 @@ mod tests {
         }
     }
 
-    // STOP and the SIGINT disposition are process-wide, so each scenario runs
+    // STOP and signal dispositions are process-wide, so each scenario runs
     // in its own copy of the test binary. Feeds are synthetic: no network.
     #[cfg(unix)]
     mod interrupt {
@@ -542,6 +572,7 @@ mod tests {
         use std::os::unix::process::ExitStatusExt;
         use std::path::{Path, PathBuf};
         use std::process::{Child, Command, ExitStatus, Stdio};
+        use std::sync::atomic::AtomicUsize;
 
         const CASE: &str = "HFT_TEST_RECORD_CASE";
         const DIR: &str = "HFT_TEST_RECORD_DIR";
@@ -624,6 +655,107 @@ mod tests {
             Err("synthetic failure".into())
         }
 
+        /// The first worker keeps working after the stop request, until the
+        /// parent creates "release".
+        fn slow(name: &str, log: &mut EventLog, deadline: Option<Instant>) -> Result<(), Error> {
+            stream(name, log, deadline)?;
+            if name == "coinbase" {
+                mark(&dir(), "saw-stop");
+                while !Path::new(&format!("{}/release", dir())).exists() {
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+            Ok(())
+        }
+
+        /// Every worker reaches one of the recorder's messages: the spot feeds
+        /// while stopping, the poller while waiting.
+        fn noisy(name: &str, log: &mut EventLog, deadline: Option<Instant>) -> Result<(), Error> {
+            if name == "polymarket" {
+                event(name, log)?;
+                let mut pm = Polymarket::new();
+                pm.announced.insert(0);
+                return pm.poll_resolutions(log, |_, _, _, _| {
+                    mark(&dir(), "ready-polymarket");
+                    Err("synthetic lookup failure".into())
+                });
+            }
+            let conn = if name == "coinbase" { COINBASE_CONN } else { KRAKEN_CONN };
+            keep_running(conn, name, log, deadline, |log, d| {
+                event(name, log)?;
+                mark(&dir(), &format!("ready-{name}"));
+                while !stopping(d) {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err("synthetic disconnect".into())
+            })
+        }
+
+        extern "C" fn original_handler(_: libc::c_int) {}
+
+        fn disposition(signal: libc::c_int) -> (libc::sighandler_t, libc::c_int) {
+            // SAFETY: a null new action only reads the current one.
+            unsafe {
+                let mut current: libc::sigaction = std::mem::zeroed();
+                assert_eq!(libc::sigaction(signal, std::ptr::null(), &mut current), 0);
+                (current.sa_sigaction, current.sa_flags)
+            }
+        }
+
+        fn set_disposition(signal: libc::c_int, handler: libc::sighandler_t) {
+            // SAFETY: SIG_DFL, SIG_IGN, or a handler that does nothing.
+            unsafe {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = handler;
+                action.sa_flags = libc::SA_RESTART;
+                assert_eq!(libc::sigaction(signal, &action, std::ptr::null_mut()), 0);
+            }
+        }
+
+        /// Returns at once, after checking that our handlers are in place.
+        fn brief(name: &str, log: &mut EventLog, _: Option<Instant>) -> Result<(), Error> {
+            for (signal, _) in STOP_SIGNALS {
+                assert_ne!(disposition(signal).0, original_handler as *const () as libc::sighandler_t);
+            }
+            event(name, log)
+        }
+
+        /// `record_with` must leave dispositions as it found them.
+        fn check_restoration(dir: &str) {
+            for (signal, _) in STOP_SIGNALS {
+                set_disposition(signal, original_handler as *const () as libc::sighandler_t);
+            }
+            let originals = || STOP_SIGNALS.map(|(signal, _)| disposition(signal));
+            let before = originals();
+            let one = ["coinbase".to_string()];
+
+            record_with(&format!("{dir}/ok"), None, &one, brief).unwrap();
+            assert_eq!(originals(), before, "success");
+
+            // Fails before installing: the recording already exists.
+            assert!(record_with(&format!("{dir}/ok"), None, &one, brief).is_err());
+            assert_eq!(originals(), before, "preflight error");
+
+            // Fails after installing: the session file names are taken.
+            let taken = format!("{dir}/taken");
+            std::fs::create_dir_all(&taken).unwrap();
+            for t in now_s()..now_s() + 30 {
+                std::fs::write(format!("{taken}/session-{t}.log"), "").unwrap();
+            }
+            assert!(record_with(&taken, None, &one, brief).is_err());
+            assert_eq!(originals(), before, "setup error");
+
+            // A worker fails.
+            let failed = |_: &str, _: &mut EventLog, _: Option<Instant>| Err("synthetic".into());
+            assert!(record_with(&format!("{dir}/failed"), None, &one, failed).is_err());
+            assert_eq!(originals(), before, "worker error");
+
+            // Installation itself fails partway: SIGKILL cannot be caught.
+            let [int, term, hup] = STOP_SIGNALS;
+            assert!(SignalHandlers::install(&[int, term, hup, (libc::SIGKILL, 0)]).is_err());
+            assert_eq!(originals(), before, "partial install");
+        }
+
         /// Strict replay's reader: rejects a missing feed_end or gzip trailer.
         fn read_back(dir: &str, feed: &str) -> Result<u64, Error> {
             let mut source = Source::open(&format!("{dir}/{feed}.log.gz"))?;
@@ -637,8 +769,20 @@ mod tests {
             let Ok(case) = std::env::var(CASE) else { return };
             let feeds = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
             let dir = dir();
+            // Don't inherit an ignored SIGHUP from whoever ran the tests.
+            let hangup = if case == "nohup" { libc::SIG_IGN } else { libc::SIG_DFL };
+            set_disposition(libc::SIGHUP, hangup);
             match case.as_str() {
                 "clean" => record_with(&dir, None, &feeds(ALL_FEEDS), clean).unwrap(),
+                "slow" | "nohup" => record_with(&dir, None, &feeds(&["coinbase", "kraken"]), slow).unwrap(),
+                "noisy" => {
+                    // The parent closes our stderr first.
+                    while !Path::new(&format!("{dir}/stderr-closed")).exists() {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    record_with(&dir, None, &feeds(ALL_FEEDS), noisy).unwrap()
+                }
+                "restore" => check_restoration(&dir),
                 "stuck" => record_with(&dir, None, &feeds(&["coinbase", "kraken"]), stuck).unwrap(),
                 _ => {
                     // Join order puts the healthy, unbounded feed first.
@@ -658,14 +802,22 @@ mod tests {
 
         impl Run {
             fn start(case: &str) -> Run {
-                let dir = std::env::temp_dir().join(format!("hft-stop-{case}-{}", std::process::id()));
+                Run::start_with(case, Stdio::null())
+            }
+
+            fn start_with(case: &str, stderr: Stdio) -> Run {
+                // Tests run in parallel and may share a case.
+                static RUNS: AtomicUsize = AtomicUsize::new(0);
+                let n = RUNS.fetch_add(1, Ordering::Relaxed);
+                let dir = std::env::temp_dir().join(format!("hft-stop-{case}-{}-{n}", std::process::id()));
                 let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
                 let child = Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", "lab::feeds::tests::interrupt::child", "--ignored", "--nocapture"])
                     .env(CASE, case)
                     .env(DIR, &dir)
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
+                    .stderr(stderr)
                     .spawn()
                     .unwrap();
                 Run { child, dir }
@@ -680,8 +832,12 @@ mod tests {
             }
 
             fn interrupt(&self) {
+                self.signal(libc::SIGINT);
+            }
+
+            fn signal(&self, signal: libc::c_int) {
                 // SAFETY: signals only the child this struct spawned and has not reaped.
-                assert_eq!(unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGINT) }, 0);
+                assert_eq!(unsafe { libc::kill(self.child.id() as libc::pid_t, signal) }, 0);
             }
 
             fn exit(&mut self) -> ExitStatus {
@@ -733,6 +889,106 @@ mod tests {
             run.interrupt();
             assert_eq!(run.exit().signal(), Some(libc::SIGINT));
             assert!(read_back(run.path(), "kraken").is_err());
+        }
+
+        fn one_signal_finalizes_every_feed(signal: libc::c_int) {
+            let mut run = Run::start("clean");
+            for feed in ALL_FEEDS {
+                run.await_file(&format!("ready-{feed}"));
+            }
+            run.signal(signal);
+            assert!(run.exit().success());
+            run.await_file("returned");
+            for feed in ALL_FEEDS {
+                assert_eq!(read_back(run.path(), feed).unwrap(), 1, "{feed}");
+            }
+        }
+
+        #[test]
+        fn sigterm_finalizes_every_feed() {
+            one_signal_finalizes_every_feed(libc::SIGTERM);
+        }
+
+        #[test]
+        fn sighup_finalizes_every_feed() {
+            one_signal_finalizes_every_feed(libc::SIGHUP);
+        }
+
+        #[test]
+        fn repeated_sighup_never_kills() {
+            let mut run = Run::start("slow");
+            run.await_file("ready-coinbase");
+            run.await_file("ready-kraken");
+            run.signal(libc::SIGHUP);
+            run.await_file("saw-stop");
+            for _ in 0..3 {
+                run.signal(libc::SIGHUP);
+                // Long enough for a fatal signal to take effect.
+                thread::sleep(Duration::from_millis(100));
+                assert!(run.child.try_wait().unwrap().is_none());
+            }
+            mark(run.path(), "release");
+            assert!(run.exit().success());
+            for feed in ["coinbase", "kraken"] {
+                assert_eq!(read_back(run.path(), feed).unwrap(), 1, "{feed}");
+            }
+        }
+
+        #[test]
+        fn a_broken_stderr_does_not_lose_the_recording() {
+            let mut run = Run::start_with("noisy", Stdio::piped());
+            // Closing the only read end makes every later write fail.
+            drop(run.child.stderr.take());
+            mark(run.path(), "stderr-closed");
+            for feed in ALL_FEEDS {
+                run.await_file(&format!("ready-{feed}"));
+            }
+            run.signal(libc::SIGHUP);
+            assert!(run.exit().success());
+            run.await_file("returned");
+            // The two spot feeds also logged their synthetic disconnect.
+            for (feed, events) in [("coinbase", 2), ("kraken", 2), ("polymarket", 1)] {
+                assert_eq!(read_back(run.path(), feed).unwrap(), events, "{feed}");
+            }
+        }
+
+        #[test]
+        fn second_sigterm_kills_a_blocked_recorder() {
+            let mut run = Run::start("stuck");
+            run.await_file("ready-coinbase");
+            run.await_file("ready-kraken");
+            run.signal(libc::SIGTERM);
+            run.await_file("saw-stop");
+            assert!(run.child.try_wait().unwrap().is_none());
+            run.signal(libc::SIGTERM);
+            assert_eq!(run.exit().signal(), Some(libc::SIGTERM));
+            assert!(read_back(run.path(), "kraken").is_err());
+        }
+
+        #[test]
+        fn an_ignored_sighup_stays_ignored() {
+            let mut run = Run::start("nohup");
+            run.await_file("ready-coinbase");
+            run.await_file("ready-kraken");
+            run.signal(libc::SIGHUP);
+            // A handled signal would reach the workers within milliseconds.
+            thread::sleep(Duration::from_millis(500));
+            assert!(run.child.try_wait().unwrap().is_none());
+            assert!(!run.dir.join("saw-stop").exists());
+            run.interrupt();
+            run.await_file("saw-stop");
+            mark(run.path(), "release");
+            assert!(run.exit().success());
+            for feed in ["coinbase", "kraken"] {
+                assert_eq!(read_back(run.path(), feed).unwrap(), 1, "{feed}");
+            }
+        }
+
+        #[test]
+        fn signal_dispositions_are_restored() {
+            let mut run = Run::start("restore");
+            assert!(run.exit().success());
+            run.await_file("returned");
         }
 
         #[test]
