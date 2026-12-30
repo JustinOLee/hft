@@ -117,9 +117,12 @@ fn resolved(path: &str) -> Result<config::Config, Error> {
 
 fn backtest(dir: &str, configs: &[&String], verbose: bool, allow_incomplete: bool) -> Result<(), Error> {
     let mut sims = Vec::new();
+    // Whether any maker result below is the hopeful one.
+    let mut first_in_line = false;
     for path in configs {
         let mut cfg = resolved(path)?;
         cfg.verbose |= verbose;
+        first_in_line |= cfg.strategy == "fair_value_maker" && cfg.maker_queue == "front";
         sims.push(sim::Sim::new(cfg)?);
     }
     // Read (and parse) the session ONCE, handing each event to every
@@ -151,5 +154,8 @@ fn backtest(dir: &str, configs: &[&String], verbose: bool, allow_incomplete: boo
         }
     }
     println!("\nbrier: 0 = perfect, 0.25 = coin flip. 'brier' is our model, 'market' is the Up mid price.");
+    if first_in_line {
+        println!("maker results with maker_queue=front assume first place in line (hopeful); set maker_queue to \"back\" for the cautious case.");
+    }
     Ok(())
 }

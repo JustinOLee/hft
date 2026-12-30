@@ -22,6 +22,12 @@
 //! Strategies see what is still available; the midpoint score, the crossed-book
 //! check and the CSV export use the book as recorded.
 //!
+//! Queue: a resting bid fills from sellers in trade messages and from offers
+//! at or below its price, and stays until filled or canceled. `maker_queue`
+//! says who goes first. "front": we do. "back": every recorded bid at our price
+//! or better does (at least the best bid's size), and only what sellers bring
+//! beyond that reaches us. Neither is a bound on what would really happen.
+//!
 //! Money: a market is paid out when its first official result is processed.
 //! Every unfilled order counts toward `max_shares` and reserves cash, so
 //! orders still on the way cannot overshoot a limit or spend the same dollar.
@@ -35,7 +41,7 @@ use crate::lab::config::Config;
 use crate::lab::feeds::{COINBASE_CONN, KRAKEN_CONN, POLY_WS_CONN};
 use crate::lab::model;
 use crate::lab::paper::Paper;
-use crate::lab::pmbook::{to_cents, to_ticks, PmBook};
+use crate::lab::pmbook::{to_cents, to_ticks, PmBook, Ticks};
 use crate::lab::strategy::{self, Intent, Outcome, Quote, Strategy, View};
 use crate::lab::vol::Vol;
 use crate::Error;
@@ -154,6 +160,13 @@ struct Resting {
     outcome: Outcome,
     price: f64,
     remaining: f64,
+    /// Hundredths of a share that others will buy before we do. Set on
+    /// arrival, only reduced by sellers, and always 0 in the "front" queue.
+    ahead: i64,
+    /// Hundredths of the shares now offered at or below our price that have
+    /// already gone to someone in a queue, so a later message cannot use them
+    /// again. Shares we bought are not here: the book's `taken` covers them.
+    counted: i64,
     /// Set on arrival, once it has passed the post-only check. Until then it
     /// is still on the way and nothing can fill it.
     live: bool,
@@ -214,6 +227,9 @@ pub struct Sim {
     /// Shares strategies asked for beyond `max_shares`, and did not get.
     trimmed_shares: f64,
     next_eval: u64,
+    /// (order number, shares) of every resting-order fill.
+    #[cfg(test)]
+    maker_log: Vec<(u64, f64)>,
     /// If set, every evaluation is also written here as a CSV row.
     export: Option<Box<dyn std::io::Write>>,
 }
@@ -261,6 +277,8 @@ impl Sim {
             trimmed_shares: 0.0,
             next_eval: 0,
             export: None,
+            #[cfg(test)]
+            maker_log: Vec::new(),
         })
     }
 
@@ -372,10 +390,14 @@ impl Sim {
             Arrival::Post(i) => {
                 let r = &self.resting[i];
                 let (window, outcome, limit) = (r.window, r.outcome, to_ticks(r.price));
-                let rests = self.windows.get_mut(&window).filter(|w| w.ready()).is_some_and(|w| {
-                    w.book_mut(outcome).available_asks().next().is_none_or(|(t, _)| t > limit)
+                let back = self.cfg.maker_queue == "back";
+                let ahead = self.windows.get_mut(&window).filter(|w| w.ready()).and_then(|w| {
+                    let book = w.book_mut(outcome);
+                    book.available_asks().next().is_none_or(|(t, _)| t > limit)
+                        .then(|| if back { queue_ahead(book, limit) } else { 0 })
                 });
-                if rests {
+                if let Some(ahead) = ahead {
+                    self.resting[i].ahead = ahead;
                     self.resting[i].live = true;
                 } else {
                     self.resting.remove(i);
@@ -582,7 +604,7 @@ impl Sim {
         let (Some(price), Some(mut size)) = (num("price"), num("size")) else { return };
         let side = m["side"].as_str().unwrap_or("");
         let mut fills = Vec::new();
-        for (i, r) in self.resting.iter().enumerate() {
+        for (i, r) in self.resting.iter_mut().enumerate() {
             if r.window != window || !r.live || r.remaining <= 0.0 || size <= 0.0 {
                 continue;
             }
@@ -592,6 +614,13 @@ impl Sim {
                 side == "BUY" && price >= 1.0 - r.price - 1e-9
             };
             if hits {
+                // Those ahead of us are served first, and what they buy is
+                // not there for our other orders either.
+                let used = to_cents(size).min(r.ahead);
+                if used > 0 {
+                    r.ahead -= used;
+                    size = (to_cents(size) - used) as f64 / 100.0;
+                }
                 let n = size.min(r.remaining);
                 size -= n;
                 fills.push((i, n));
@@ -605,8 +634,9 @@ impl Sim {
 
     /// Someone offered our outcome at or below our bid. In the recording
     /// that offer just rests in the book; with our bid there, it would have
-    /// traded with us. We see only shares we have not taken, and a fill takes
-    /// them, so the next bid cannot use the same offer.
+    /// traded with the buyers ahead of us and then with us. We see only shares
+    /// we have not taken, and a fill takes them, so no later message or order
+    /// can use them again. What we do not get stays on order.
     fn check_book_crosses(&mut self) {
         for i in 0..self.resting.len() {
             let r = &self.resting[i];
@@ -616,24 +646,50 @@ impl Sim {
             let (window, outcome, limit) = (r.window, r.outcome, to_ticks(r.price));
             let Some(w) = self.windows.get_mut(&window) else { continue };
             if !w.ready() { continue; }
-            let book = w.book_mut(outcome);
-            let asks: Vec<_> = book.available_asks().take_while(|&(t, _)| t <= limit).collect();
-            if asks.is_empty() {
+            let crossing = offered_cents(w.book_mut(outcome), limit);
+            let r = &mut self.resting[i];
+            // The refresh rule of `PmBook::refresh_taken`: an offer that
+            // shrank is assumed to have lost shares already counted.
+            r.counted = r.counted.min(crossing);
+            let new = crossing - r.counted;
+            let used = new.min(r.ahead);
+            r.ahead -= used;
+            r.counted += used;
+            let (counted, before) = (r.counted, to_cents(r.remaining));
+            if used > 0 {
+                self.count_for_others(i, used);
+            }
+            let want = (new - used).min(before);
+            if want == 0 {
+                // Offered, but less than a hundredth is left to buy: done.
+                if new > used {
+                    self.resting[i].remaining = 0.0;
+                }
                 continue;
             }
-            let crossing = asks.iter().map(|&(_, n)| n).sum::<i64>() as f64 / 100.0;
             // The nudge stops `fill_maker` rounding 0.29 down to 0.28 and
             // leaving a hundredth that looks unbought.
-            let filled = self.fill_resting(i, crossing.min(self.resting[i].remaining) + 1e-9);
-            // Cheapest first, and only what was bought (cash can cut it short).
-            let mut left = to_cents(filled);
+            let filled = to_cents(self.fill_resting(i, want as f64 / 100.0 + 1e-9));
+            // Short of cash ends the order, which releases what it reserved.
+            // What stays gets the same nudge: a later trade fill rounds down,
+            // and 34.12 - 23 is just under 11.12 in floating point.
+            let left = before - want;
+            self.resting[i].remaining = if filled < want || left == 0 { 0.0 } else { left as f64 / 100.0 + 1e-9 };
             let book = self.windows.get_mut(&window).expect("exists").book_mut(outcome);
-            for (t, n) in asks {
-                book.take(t, n.min(left));
-                left -= n.min(left);
+            take_offered(book, limit, counted, filled);
+        }
+    }
+
+    /// Order `i`'s queue used `used` offered shares. Our other orders that
+    /// could have bought them must not count them for their own queues.
+    fn count_for_others(&mut self, i: usize, used: i64) {
+        let (window, outcome) = (self.resting[i].window, self.resting[i].outcome);
+        let Some(w) = self.windows.get_mut(&window) else { return };
+        let book = w.book_mut(outcome);
+        for (j, r) in self.resting.iter_mut().enumerate() {
+            if j != i && r.live && r.window == window && r.outcome == outcome {
+                r.counted = (r.counted + used).min(offered_cents(book, to_ticks(r.price)));
             }
-            // After a cross the order is done.
-            self.resting[i].remaining = 0.0;
         }
     }
 
@@ -642,7 +698,11 @@ impl Sim {
         let r = &mut self.resting[i];
         r.remaining -= n;
         let (window, outcome, price) = (r.window, r.outcome, r.price);
+        #[cfg(test)]
+        let seq = r.seq;
         let Some(f) = self.paper.fill_maker(self.now, window, outcome, price, n, self.cfg.maker_fee_rate) else { return 0.0 };
+        #[cfg(test)]
+        self.maker_log.push((seq, f.shares));
         if self.cfg.verbose {
             println!("{} MAKER  {:?} {} @ {:.3}", self.now, f.outcome, f.shares, f.avg_price);
         }
@@ -778,6 +838,8 @@ impl Sim {
                     outcome: intent.outcome,
                     price: intent.limit,
                     remaining: shares,
+                    ahead: 0,
+                    counted: 0,
                     live: false,
                 });
             } else {
@@ -847,7 +909,8 @@ impl Sim {
         if let Some(out) = self.export.as_mut() {
             out.flush()?;
         }
-        let mut r = Report { exclusions: self.exclusions, name: self.cfg.name.clone(), start_cash: self.cfg.budget, ..Report::default() };
+        let mut r = Report { exclusions: self.exclusions, name: self.cfg.name.clone(), maker_queue: self.cfg.maker_queue.clone(),
+                             start_cash: self.cfg.budget, ..Report::default() };
         let (mut model_sq, mut market_sq) = (0.0, 0.0);
         let filled: BTreeSet<u64> = self.paper.fills.iter().map(|f| f.window).collect();
         // Disputed markets already paid: no shares left, but in `open_cost`.
@@ -923,6 +986,35 @@ impl Sim {
     }
 }
 
+/// The "back" queue a bid joins, in hundredths: every recorded bid at its price
+/// or better. A price above them all is assumed to be matched by the buyers at
+/// the best bid. Our own orders never appear in these bids.
+fn queue_ahead(book: &PmBook, limit: Ticks) -> i64 {
+    let at_or_better: i64 = book.bids.range(limit..).map(|(_, &n)| to_cents(n)).sum();
+    match book.bids.last_key_value() {
+        Some((&best, &n)) if best < limit => to_cents(n),
+        _ => at_or_better,
+    }
+}
+
+/// Shares still for sale to us at `limit` or below, in hundredths.
+fn offered_cents(book: &PmBook, limit: Ticks) -> i64 {
+    book.available_asks().take_while(|&(t, _)| t <= limit).map(|(_, n)| n).sum()
+}
+
+/// Mark `bought` offered shares as ours, cheapest first, after the first `skip`:
+/// those went to buyers ahead of us, and we did not take them.
+fn take_offered(book: &mut PmBook, limit: Ticks, mut skip: i64, mut bought: i64) {
+    let asks: Vec<_> = book.available_asks().take_while(|&(t, _)| t <= limit).collect();
+    for (t, n) in asks {
+        let passed = n.min(skip);
+        skip -= passed;
+        let ours = (n - passed).min(bought);
+        book.take(t, ours);
+        bought -= ours;
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum SpotSource {
     Coinbase,
@@ -955,6 +1047,8 @@ fn average(seconds: &VecDeque<(u64, f64)>, from: u64, to: u64, min: usize) -> Op
 pub struct Report {
     pub exclusions: Exclusions,
     pub name: String,
+    /// The `maker_queue` the run used, for every strategy.
+    pub maker_queue: String,
     #[allow(dead_code)] // tests check the cash identity with it
     pub start_cash: f64,
     /// Cash at the end, after official and estimated payouts. Always
@@ -1035,6 +1129,7 @@ impl Report {
             + &format!(" trimmed_shares={:.2} conflict_paid={:.2}", self.trimmed_shares, self.conflict_paid)
             + &format!(" depth_blocked={:.2}", self.depth_blocked)
             + &format!(" late_orders={}", self.late_orders)
+            + &format!(" maker_queue={}", self.maker_queue)
     }
 }
 
@@ -1538,13 +1633,14 @@ mod tests {
         sim.update(&poly(1000.2, snapshot("D", "0.58", "0.62"))).unwrap();
         assert_eq!(sim.reserved(), 0.0);
 
-        // Book cross: 4 offered at the bid fill 4 of 10; the rest is done.
+        // Book cross: 4 offered at the bid fill 4 of 10; the rest stays.
         let mut sim = scripted(vec![vec![up(10.0, 0.39, true)]], 1000.0);
         sim.update(&poly(1000.2, snapshot("D", "0.58", "0.62"))).unwrap();
         let mut lower = snapshot("U", "0.38", "0.39");
         lower["asks"][0]["size"] = json!("4");
         sim.update(&poly(1000.3, lower)).unwrap();
-        assert_eq!((sim.paper.fills[0].shares, sim.reserved()), (4.0, 0.0));
+        assert_eq!(sim.paper.fills[0].shares, 4.0);
+        close(sim.reserved(), 6.0 * 0.39);
 
         // Expiry: a resting bid and a taker still in flight at the close.
         for maker in [true, false] {
@@ -1681,11 +1777,16 @@ mod tests {
         }
         sim.update(&poly(1002.5, offers("U", &[("0.40", "10")]))).unwrap();
         assert_eq!((sim.resting.len(), sim.resting[0].remaining, sim.paper.fills.len()), (1, 10.0, 1));
-        // 3 more are offered: the bid gets exactly those, and is then done.
+        // 3 more are offered: the bid gets exactly those, and keeps the rest.
         sim.update(&poly(1003.0, offers("U", &[("0.40", "13")]))).unwrap();
         assert_eq!(bought(&sim), [(10.0, 0.40), (3.0, 0.40)]);
-        assert_eq!(sim.coming(1000, Outcome::Up), 0.0);
+        close(sim.coming(1000, Outcome::Up), 7.0);
         assert_eq!(sim.windows[&1000].up.best_available_ask(), None);
+        // The same offer again fills nothing; only 2 new shares do.
+        sim.update(&poly(1003.1, offers("U", &[("0.40", "13")]))).unwrap();
+        sim.update(&poly(1003.2, offers("U", &[("0.40", "15")]))).unwrap();
+        assert_eq!(bought(&sim), [(10.0, 0.40), (3.0, 0.40), (2.0, 0.40)]);
+        close(sim.coming(1000, Outcome::Up), 5.0);
         // A printed trade takes no offered shares.
         let (mut sim, _) = watched(&[("0.40", "10")], vec![vec![up(10.0, 0.3, true)]]);
         sim.update(&ticker(1000.0, 70_000.0)).unwrap();
@@ -2163,5 +2264,443 @@ mod tests {
         assert!(disconnects > 0 && book_changes > 0 && cancels > 0, "{disconnects} {book_changes} {cancels}");
         println!("fills {takers}/{makers}, late {late}, dropped {dropped}; ties: \
                   disconnect {disconnects}, book change {book_changes}, cancel {cancels}");
+    }
+
+    // P-05c: the queue. `tests/queue.rs` has AC1, AC2 and the labels.
+
+    fn levels(token: &str, bids: &[(&str, &str)], asks: &[(&str, &str)]) -> Value {
+        let side = |l: &[(&str, &str)]| l.iter().map(|(p, s)| json!({"price": p, "size": s})).collect::<Vec<_>>();
+        json!({"event_type":"book", "asset_id":token, "bids":side(bids), "asks":side(asks)})
+    }
+
+    fn change(token: &str, side: &str, price: &str, size: &str) -> Value {
+        json!({"event_type":"price_change", "price_changes":[
+            {"asset_id":token, "side":side, "price":price, "size":size}]})
+    }
+
+    fn sale(token: &str, side: &str, price: &str, size: &str) -> Value {
+        json!({"event_type":"last_trade_price", "asset_id":token, "side":side, "price":price, "size":size})
+    }
+
+    fn bid(shares: f64, limit: f64) -> Intent {
+        up(shares, limit, true)
+    }
+
+    /// Both books show `bids` and 100 offered at 60c. `batches` are sent one
+    /// per evaluation, the first at 1000.0; it is live at 1000.1.
+    fn queued(queue: &str, bids: &[(&str, &str)], batches: Vec<Vec<Intent>>) -> Sim {
+        let cfg = Config { model: "point".into(), max_shares: 1000.0, maker_queue: queue.into(), ..Config::default() };
+        let mut sim = Sim::new(cfg).unwrap();
+        sim.strat = Box::new(Scripted(std::rc::Rc::new(std::cell::RefCell::new(batches.into()))));
+        sim.update(&market(1000, "U", "D")).unwrap();
+        let asks = [("0.60", "100")];
+        sim.update(&poly(999.5, json!([levels("U", bids, &asks), levels("D", bids, &asks)]))).unwrap();
+        sim.update(&ticker(1000.0, 70_000.0)).unwrap();
+        sim
+    }
+
+    /// `queued` with one decision only, and time for it to arrive.
+    fn resting(queue: &str, bids: &[(&str, &str)], orders: Vec<Intent>) -> Sim {
+        let mut sim = queued(queue, bids, vec![orders]);
+        sim.next_eval = u64::MAX;
+        sim.update(&ticker(1000.2, 70_000.0)).unwrap();
+        sim
+    }
+
+    fn send(sim: &mut Sim, sec: f64, msg: Value) {
+        sim.update(&poly(sec, msg)).unwrap();
+    }
+
+    /// Shares still ahead of each resting order.
+    fn ahead(sim: &Sim) -> Vec<f64> {
+        sim.resting.iter().map(|r| r.ahead as f64 / 100.0).collect()
+    }
+
+    fn got(sim: &Sim) -> Vec<f64> {
+        sim.paper.fills.iter().map(|f| f.shares).collect()
+    }
+
+    /// AC3, and the other places a bid can join.
+    #[test]
+    fn a_bid_joins_behind_its_price_and_better() {
+        let book = [("0.41", "20"), ("0.40", "30"), ("0.38", "7")];
+        for (price, expected) in [(0.40, 50.0), (0.41, 20.0), (0.39, 50.0), (0.38, 57.0), (0.37, 57.0),
+                                  // Above every bid: the size at the best.
+                                  (0.45, 20.0)] {
+            assert_eq!(ahead(&resting("back", &book, vec![bid(10.0, price)])), [expected], "{price}");
+            assert_eq!(ahead(&resting("front", &book, vec![bid(10.0, price)])), [0.0], "{price}");
+        }
+        assert_eq!(ahead(&resting("back", &[], vec![bid(10.0, 0.40)])), [0.0]);
+    }
+
+    /// AC4 and AC5: 50 ahead at 40c, our 30 at 42c, offers at 41c.
+    #[test]
+    fn a_standing_offer_moves_the_line_once() {
+        let mut sim = resting("back", &[("0.40", "50")], vec![bid(30.0, 0.42)]);
+        for sec in [1000.3, 1000.4, 1000.5] {
+            send(&mut sim, sec, change("U", "SELL", "0.41", "30"));
+            send(&mut sim, sec, sale("U", "BUY", "0.60", "5")); // any other message
+            assert_eq!((ahead(&sim), got(&sim)), (vec![20.0], vec![]));
+        }
+        // 40 new shares: 20 finish the line, 20 are ours.
+        send(&mut sim, 1000.6, change("U", "SELL", "0.41", "70"));
+        assert_eq!((ahead(&sim), got(&sim), sim.resting[0].remaining), (vec![0.0], vec![20.0], 10.0 + 1e-9));
+        // Those in line bought from the offer, not us: only our 20 are taken.
+        assert_eq!(sim.windows[&1000].up.available_asks().next(), Some((410, 5000)));
+        send(&mut sim, 1000.7, change("U", "SELL", "0.41", "70"));
+        assert_eq!(got(&sim), [20.0]);
+        send(&mut sim, 1000.8, change("U", "SELL", "0.41", "85"));
+        assert_eq!((got(&sim), sim.resting.len(), sim.reserved()), (vec![20.0, 10.0], 0, 0.0));
+    }
+
+    /// The refresh rule: an offer that shrinks takes counted shares with it, so
+    /// what returns is new. Also when it leaves altogether.
+    #[test]
+    fn a_shrunk_offer_counts_what_comes_back() {
+        for low in ["10", "0"] {
+            let mut sim = resting("back", &[("0.40", "100")], vec![bid(10.0, 0.42)]);
+            for (sec, size) in [(1000.3, "30"), (1000.4, low), (1000.5, "30")] {
+                send(&mut sim, sec, change("U", "SELL", "0.41", size));
+            }
+            let again = 30.0 - low.parse::<f64>().unwrap();
+            assert_eq!(ahead(&sim), [100.0 - 30.0 - again], "{low}");
+        }
+    }
+
+    /// AC6.
+    #[test]
+    fn only_sellers_move_the_line_and_a_new_quote_starts_again() {
+        let mut sim = queued("back", &[("0.40", "50")], vec![vec![bid(10.0, 0.40)], vec![bid(10.0, 0.40)]]);
+        send(&mut sim, 1000.2, sale("U", "SELL", "0.40", "15"));
+        assert_eq!(ahead(&sim), [35.0]);
+        send(&mut sim, 1000.3, change("U", "BUY", "0.40", "5")); // others cancel
+        assert_eq!(ahead(&sim), [35.0]);
+        send(&mut sim, 1000.4, change("U", "BUY", "0.40", "80")); // others join
+        assert_eq!(ahead(&sim), [35.0]);
+        sim.update(&ticker(1001.0, 70_000.0)).unwrap(); // replace at the same price
+        sim.update(&ticker(1001.2, 70_000.0)).unwrap();
+        assert_eq!(ahead(&sim), [80.0]);
+    }
+
+    /// AC7: one seller, two of our bids.
+    #[test]
+    fn a_trade_is_shared_once_between_our_bids() {
+        let mut sim = resting("back", &[("0.40", "50")], vec![bid(10.0, 0.40), bid(10.0, 0.40)]);
+        // 30 go to those ahead of the first; none is left for the second.
+        send(&mut sim, 1000.3, sale("U", "SELL", "0.40", "30"));
+        assert_eq!((ahead(&sim), got(&sim)), (vec![20.0, 50.0], vec![]));
+        // 35: 20 ahead of the first, 10 to it, 5 to those ahead of the second.
+        send(&mut sim, 1000.4, sale("U", "SELL", "0.40", "35"));
+        assert_eq!((ahead(&sim), got(&sim)), (vec![45.0], vec![10.0]));
+    }
+
+    /// AC7: an Up and a Down bid. A trade reaches only one of them.
+    #[test]
+    fn a_trade_moves_only_the_line_it_could_fill() {
+        let down = Intent { outcome: Outcome::Down, ..bid(10.0, 0.40) };
+        let mut sim = resting("back", &[("0.40", "50")], vec![bid(10.0, 0.40), down]);
+        send(&mut sim, 1000.3, sale("U", "SELL", "0.40", "30"));
+        assert_eq!(ahead(&sim), [20.0, 50.0]);
+        send(&mut sim, 1000.4, sale("D", "BUY", "0.60", "5")); // 60c pairs with Up at 40c
+        assert_eq!(ahead(&sim), [15.0, 50.0]);
+        send(&mut sim, 1000.5, sale("D", "SELL", "0.40", "8"));
+        assert_eq!(ahead(&sim), [15.0, 42.0]);
+    }
+
+    /// AC7: one offer, two of our bids.
+    #[test]
+    fn an_offer_is_counted_once_between_our_bids() {
+        let mut sim = resting("back", &[("0.40", "50")], vec![bid(10.0, 0.42), bid(10.0, 0.42)]);
+        // 50 ahead of the first, 10 to it. Nothing is left for the second.
+        for sec in [1000.3, 1000.4] {
+            send(&mut sim, sec, change("U", "SELL", "0.41", "60"));
+            assert_eq!((ahead(&sim), got(&sim)), (vec![50.0], vec![10.0]));
+        }
+        send(&mut sim, 1000.5, change("U", "SELL", "0.41", "90")); // 30 new
+        assert_eq!((ahead(&sim), got(&sim)), (vec![20.0], vec![10.0]));
+    }
+
+    /// A higher bid sees offers a lower one cannot, without using them up
+    /// for the lower one; what both can see counts once.
+    #[test]
+    fn bids_at_two_prices_count_only_what_each_can_buy() {
+        let mut sim = resting("back", &[("0.39", "50")], vec![bid(10.0, 0.41), bid(10.0, 0.43)]);
+        send(&mut sim, 1000.3, change("U", "SELL", "0.43", "30"));
+        assert_eq!(ahead(&sim), [50.0, 20.0]);
+        send(&mut sim, 1000.4, change("U", "SELL", "0.41", "10"));
+        assert_eq!((ahead(&sim), got(&sim)), (vec![40.0, 20.0], vec![]));
+    }
+
+    /// Short of cash, a cross fills what it can and ends the order.
+    #[test]
+    fn a_cross_cut_short_by_cash_ends_the_order() {
+        for (queue, cash, bought) in [("front", 1.0, vec![2.5]), ("back", 1.0, vec![2.5]),
+                                      ("front", 0.0, vec![]), ("back", 0.0, vec![])] {
+            // The offer is smaller than the order: it is cash that ends it.
+            let mut sim = resting(queue, &[], vec![bid(10.0, 0.40)]);
+            sim.paper.cash = cash;
+            send(&mut sim, 1000.3, change("U", "SELL", "0.40", "5"));
+            assert_eq!((got(&sim), sim.resting.len(), sim.reserved()), (bought.clone(), 0, 0.0), "{queue}");
+            assert!(sim.paper.cash >= 0.0);
+            sim.paper.cash = 100.0;
+            send(&mut sim, 1000.4, change("U", "SELL", "0.40", "40"));
+            assert_eq!(got(&sim), bought, "{queue}: filled again");
+        }
+    }
+
+    /// AC8: takers alone do not care.
+    #[test]
+    fn takers_are_the_same_in_either_queue() {
+        let mut total = 0;
+        for seed in 0..10 {
+            let run = |queue: &str| {
+                let mut sim = chaos(seed, queue, false);
+                let fills = format!("{:?}", sim.paper.fills);
+                let n = sim.paper.fills.len();
+                sim.strat = Box::new(Nothing);
+                (fills, sim.finish().unwrap().row().replace(&format!("maker_queue={queue}"), ""), n)
+            };
+            let (front, back) = (run("front"), run("back"));
+            assert_eq!(front, back, "seed {seed}");
+            total += front.2;
+        }
+        assert!(total > 100, "{total}");
+    }
+
+    struct Nothing;
+
+    impl Strategy for Nothing {
+        fn decide(&mut self, _: &View) -> Vec<Intent> {
+            Vec::new()
+        }
+    }
+
+    /// Up to two orders per decision, whatever has happened to earlier ones.
+    struct Orders(Rng, bool);
+
+    impl Strategy for Orders {
+        fn decide(&mut self, _: &View) -> Vec<Intent> {
+            let (r, maker) = (&mut self.0, self.1);
+            (0..r.below(3)).map(|_| Intent {
+                outcome: if r.below(2) == 0 { Outcome::Up } else { Outcome::Down },
+                shares: (1 + r.below(3000)) as f64 / 97.0,
+                limit: (38 + r.below(9)) as f64 / 100.0,
+                maker,
+            }).collect()
+        }
+    }
+
+    /// One random market event for one of the tokens: bids from 37c, offers
+    /// from 39c (so they often reach our bids), and sales at around both.
+    fn activity(r: &mut Rng, token: &str) -> Value {
+        let cents = |c: u64| format!("{:.2}", c as f64 / 100.0);
+        let size = |r: &mut Rng| (1 + r.below(30)).to_string();
+        let maybe = |r: &mut Rng| if r.below(3) == 0 { "0".to_string() } else { (1 + r.below(30)).to_string() };
+        match r.below(12) {
+            0 => {
+                let best = 37 + r.below(5);
+                levels(token, &[(&cents(best), &size(r)), (&cents(best - 2), &size(r))],
+                       &[(&cents(best + 1 + r.below(8)), &size(r)), ("0.60", "20")])
+            }
+            1..=4 => change(token, "SELL", &cents(39 + r.below(9)), &maybe(r)),
+            5 | 6 => change(token, "BUY", &cents(35 + r.below(7)), &maybe(r)),
+            _ => sale(token, ["BUY", "SELL"][r.below(2) as usize], &cents([36, 52][r.below(2) as usize] + r.below(14)), &size(r)),
+        }
+    }
+
+    /// A random session with several decisions and orders in each market.
+    fn chaos(seed: u64, queue: &str, maker: bool) -> Sim {
+        let mut pair = Pair::new(seed, maker);
+        let mut sim = pair.build(queue);
+        for _ in 0..1500 {
+            sim.update(&pair.next()).unwrap();
+        }
+        sim
+    }
+
+    /// The same random events for both queues.
+    struct Pair {
+        seed: u64,
+        maker: bool,
+        r: Rng,
+        ms: u64,
+        opened: u64,
+    }
+
+    impl Pair {
+        fn new(seed: u64, maker: bool) -> Pair {
+            Pair { seed, maker, r: Rng(seed), ms: 1_200_000, opened: 0 }
+        }
+
+        /// Cash and share limits that never bind, so orders stay the same size.
+        fn build(&self, queue: &str) -> Sim {
+            let cfg = Config { model: "point".into(), budget: 1e9, max_shares: 1e9, maker_queue: queue.into(),
+                               latency_ms: [0, 100, 2500][self.seed as usize % 3], ..Config::default() };
+            let mut sim = Sim::new(cfg).unwrap();
+            sim.strat = Box::new(Orders(Rng(self.seed ^ 0xabcd), self.maker));
+            sim
+        }
+
+        fn next(&mut self) -> Event {
+            self.ms += 1 + self.r.below(400);
+            let (sec, start) = (self.ms as f64 / 1000.0, self.ms / 300_000 * 300);
+            if self.opened != start {
+                self.opened = start;
+                return ev(sec, 21, market(start, &format!("U{start}"), &format!("D{start}")).kind);
+            }
+            let token = format!("{}{start}", ["U", "D"][self.r.below(2) as usize]);
+            match self.r.below(40) {
+                0..=7 => ticker(sec, 70_000.0),
+                8 if self.r.below(8) == 0 => ev(sec, POLY_WS_CONN, Kind::WsClose),
+                _ => poly(sec, activity(&mut self.r, &token)),
+            }
+        }
+    }
+
+    fn filled_by_order(sim: &Sim) -> BTreeMap<u64, f64> {
+        let mut by_order = BTreeMap::new();
+        for &(seq, n) in &sim.maker_log {
+            *by_order.entry(seq).or_insert(0.0) += n;
+        }
+        by_order
+    }
+
+    /// Orders of `back` that have filled more than the same order in `front`.
+    fn back_beyond_front(front: &Sim, back: &Sim) -> Vec<u64> {
+        let front = filled_by_order(front);
+        filled_by_order(back).into_iter()
+            .filter(|(seq, n)| *n > front.get(seq).copied().unwrap_or(0.0) + 1e-6)
+            .map(|(seq, _)| seq)
+            .collect()
+    }
+
+    /// The ledger identities of P-04a, and no share sold to us twice.
+    fn check_ledger(sim: &Sim, budget: f64, at: &str) {
+        let (cash, reserved) = (sim.paper.cash, sim.reserved());
+        assert!(cash >= 0.0 && reserved >= 0.0 && reserved <= cash + 1e-6, "{at}: {cash} {reserved}");
+        let settled: f64 = sim.windows.values().map(|w| w.paid - w.paid_cost).sum();
+        assert!((cash + sim.paper.open_cost() - budget - settled).abs() < 1e-5, "{at}");
+        assert!(sim.resting.iter().all(|r| r.remaining > 0.0 && r.ahead >= 0 && r.counted >= 0), "{at}");
+    }
+
+    /// AC10: many orders at once. The same order is compared at every event,
+    /// until the two runs have bought different offered shares from its book:
+    /// from then on they are not looking at the same history. Also: events
+    /// that carry no news change nothing.
+    #[test]
+    fn random_sessions_back_is_never_ahead_of_front() {
+        let (mut compared, mut behind, mut orders) = (0, 0, 0);
+        for seed in 0..80 {
+            let mut pair = Pair::new(seed, true);
+            let (mut front, mut back, mut split) = (pair.build("front"), pair.build("back"), pair.build("back"));
+            let mut x = Rng(seed ^ 0x1234);
+            let mut differs = std::collections::BTreeSet::new();
+            let mut books = BTreeMap::new();
+            let mut previous: Option<u64> = None;
+            for step in 0..1500 {
+                let e = pair.next();
+                let at = format!("seed {seed} step {step}");
+                // Timers and pongs in the gap, within one evaluation slot.
+                if let Some(from) = previous {
+                    let limit = e.ts.min((from / NS + 1) * NS);
+                    if limit > from && x.below(2) == 0 {
+                        let (conn, kind) = [(21, Kind::Timer), (POLY_WS_CONN, Kind::WsIn("PONG".into()))]
+                            [x.below(2) as usize].clone();
+                        split.update(&Event { ts: from + x.below(limit - from), conn, kind }).unwrap();
+                    }
+                }
+                previous = Some(e.ts);
+                for sim in [&mut front, &mut back, &mut split] {
+                    sim.update(&e).unwrap();
+                }
+                assert_eq!(back.maker_log, split.maker_log, "{at}");
+                for sim in [&front, &back] {
+                    check_ledger(sim, 1e9, &at);
+                }
+                // Each order's book, noted while it rests.
+                for r in front.resting.iter().chain(&back.resting) {
+                    books.insert(r.seq, (r.window, r.outcome));
+                }
+                let (f, b) = (filled_by_order(&front), filled_by_order(&back));
+                for (&seq, book) in &books {
+                    if !differs.contains(book) {
+                        let (f, b) = (f.get(&seq).copied().unwrap_or(0.0), b.get(&seq).copied().unwrap_or(0.0));
+                        assert!(b <= f + 1e-6, "{at} order {seq}: back {b}, front {f}");
+                        compared += 1;
+                        behind += usize::from(b + 1e-6 < f);
+                    }
+                }
+                for (&start, w) in &front.windows {
+                    for (o, a, b) in [(Outcome::Up, &w.up, &back.windows[&start].up),
+                                      (Outcome::Down, &w.down, &back.windows[&start].down)] {
+                        if !a.available_asks().eq(b.available_asks()) {
+                            differs.insert((start, o));
+                        }
+                    }
+                }
+            }
+            orders += filled_by_order(&back).len();
+        }
+        assert!(compared > 10_000 && behind > 100 && orders > 100, "{compared} {behind} {orders}");
+    }
+
+    /// Why the comparison above stops once the books differ. The first quote
+    /// fills completely in front, so only the back one is left to buy the next
+    /// offer. The front replacement then finds that offer still for sale and is
+    /// refused (post-only); the back one rests, and later fills.
+    #[test]
+    fn after_the_books_differ_a_back_quote_can_rest_where_a_front_one_cannot() {
+        let run = |queue: &str| {
+            let quote = || vec![bid(10.0, 0.42)];
+            let mut sim = queued(queue, &[("0.40", "5")], vec![quote(), quote()]);
+            send(&mut sim, 1000.3, sale("U", "SELL", "0.42", "10"));
+            send(&mut sim, 1000.4, change("U", "SELL", "0.41", "5"));
+            sim.update(&ticker(1001.0, 70_000.0)).unwrap(); // quote again
+            sim.update(&ticker(1001.2, 70_000.0)).unwrap();
+            send(&mut sim, 1001.3, change("U", "SELL", "0.41", "20"));
+            sim.maker_log
+        };
+        assert_eq!(run("front"), [(1, 10.0)]);
+        assert_eq!(run("back"), [(1, 5.0), (1, 5.0), (2, 10.0)]);
+    }
+
+    /// AC10, with no exceptions: one order in each market, never replaced, so
+    /// only that order buys from its book. Trades and crossing offers.
+    #[test]
+    fn a_single_order_is_never_ahead_in_the_back_queue() {
+        let (mut by_cross, mut by_trade, mut behind, mut partial) = (0, 0, 0, 0);
+        for seed in 0..600u64 {
+            let mut r = Rng(seed);
+            let outcome = if seed % 2 == 0 { Outcome::Up } else { Outcome::Down };
+            let order = Intent { outcome, shares: (100 + r.below(5000)) as f64 / 97.0,
+                                 limit: (39 + r.below(7)) as f64 / 100.0, maker: true };
+            let token = if outcome == Outcome::Up { "U" } else { "D" };
+            let build = |queue: &str| {
+                let bids = [("0.38", "12"), ("0.36", "9")];
+                let mut sim = queued(queue, &bids, vec![vec![order.clone()]]);
+                sim.next_eval = u64::MAX;
+                sim.cfg.max_spot_age_ms = 1_000_000;
+                sim.update(&ticker(1000.2, 70_000.0)).unwrap();
+                sim
+            };
+            let (mut front, mut back) = (build("front"), build("back"));
+            for step in 0..300u64 {
+                let e = poly(1001.0 + step as f64 * 0.1, activity(&mut r, token));
+                let is_trade = matches!(&e.kind, Kind::WsIn(t) if t.contains("last_trade_price"));
+                let seen = back.maker_log.len();
+                front.update(&e).unwrap();
+                back.update(&e).unwrap();
+                if back.maker_log.len() > seen {
+                    *(if is_trade { &mut by_trade } else { &mut by_cross }) += 1;
+                }
+                assert_eq!(back_beyond_front(&front, &back), [0u64; 0], "seed {seed} step {step}");
+                let (f, b) = (front.maker_log.iter().map(|l| l.1).sum::<f64>(),
+                              back.maker_log.iter().map(|l| l.1).sum::<f64>());
+                behind += usize::from(b + 1e-6 < f);
+                partial += usize::from(!is_trade && b > 0.0 && !back.resting.is_empty());
+            }
+        }
+        assert!(by_cross > 100 && by_trade > 100 && behind > 1000 && partial > 100,
+                "{by_cross} {by_trade} {behind} {partial}");
     }
 }

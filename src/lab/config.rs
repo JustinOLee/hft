@@ -52,6 +52,10 @@ pub struct Config {
     pub vol_prior: f64,
 
     // ---- Simulation ----
+    /// Where a resting order stands among buyers at its price: "front" (the
+    /// hopeful case: we fill first) or "back" (the cautious case: every bid we
+    /// can see at our price or better fills before us). See sim.rs.
+    pub maker_queue: String,
     /// Only trade and score windows starting in [first_window, last_window]
     /// (unix seconds; 0 = no limit). Lets you tune on one part of a
     /// recording and test on another.
@@ -86,6 +90,7 @@ impl Default for Config {
             vol_prior: 1e-4,
             first_window: 0,
             last_window: 0,
+            maker_queue: "front".into(),
             latency_ms: 100,
             eval_ms: 1000,
             max_spot_age_ms: 5000,
@@ -115,6 +120,9 @@ impl Config {
             if !(0.0..=max).contains(&value) {
                 return Err(format!("{name} must be in 0..={max}").into());
             }
+        }
+        if !["front", "back"].contains(&self.maker_queue.as_str()) {
+            return Err(format!("maker_queue must be \"front\" or \"back\", not {:?}", self.maker_queue).into());
         }
         if self.eval_ms == 0 || self.max_spot_age_ms == 0 {
             return Err("eval_ms and max_spot_age_ms must be positive".into());
@@ -159,6 +167,7 @@ mod tests {
             Config { edge: f64::NAN, ..cfg.clone() },
             Config { maker_fee_rate: -0.1, ..cfg.clone() },
             Config { shares: f64::INFINITY, ..cfg.clone() },
+            Config { maker_queue: "Back".into(), ..cfg.clone() },
             Config { vol_halflife_s: 0.0, ..cfg.clone() },
             Config { first_window: 9, last_window: 8, ..cfg.clone() },
         ] {
