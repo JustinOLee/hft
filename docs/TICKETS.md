@@ -9,6 +9,8 @@ No parallel GitHub Issues tracker is required.
 | Ticket | Priority | Status | Department | Implementer | Reviewer | Branch / PR |
 | --- | --- | --- | --- | --- | --- | --- |
 | [KL-01c](tickets/KL-01c-review.md) | P0 | ASSIGNED | Platform | Claude Code | Codex, Quant Research | `claude/kl01-review` → `claude/sprint-lag` / #6 |
+| [QR-001b](../quant/tickets/QR-001b.md) | P0 | READY | Quant Research | Unassigned | Codex Quant | Proposed `claude/qr-001b` |
+| [QR-004](../quant/tickets/QR-004.md) | P1 | READY | Quant Research | Unassigned | Codex Quant | Proposed `claude/qr-004a` (Stage A) |
 
 ## Status changes
 
