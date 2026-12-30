@@ -1,9 +1,33 @@
 # Market data and replay lab
 
-Use Rust (stable, Cargo with the checked-in lockfile) and Python 3.11+ for
-the offline checks below. The Python BRTI tests use the standard library.
-On a new machine run `cargo fetch --locked` once with registry access.
-The demo needs no credentials, network access, or exchange recordings.
+## Set up
+
+Everything below runs offline on synthetic data once the toolchain and
+dependencies are installed. No credentials or exchange recordings are needed.
+
+You need Git, a C compiler and linker, `gzip`, Python 3.12, and
+[rustup](https://rustup.rs). On Ubuntu 24.04,
+`sudo apt install build-essential git python3` covers all but rustup.
+The Python tests use only the standard library. With registry access, run once
+from the repository root:
+
+```sh
+rustup toolchain install 1.100.1 --profile minimal
+cargo +1.100.1 fetch --locked
+```
+
+## Run the checks
+
+[Every pull request and push to `main`](.github/workflows/tests.yml) runs these
+on x86-64 Ubuntu 24.04. From the repository root, with `LAB_FIRST_WINDOW` and
+`LAB_LAST_WINDOW` unset:
+
+```sh
+cargo +1.100.1 test --locked --offline
+python3 -B -m unittest discover -s research -p 'test_*.py'
+sh discovery/scripts/check.sh
+sh discovery/scripts/test-packet.sh
+```
 
 ## Replay a synthetic disconnect
 
@@ -12,8 +36,6 @@ From the repository root with `LAB_FIRST_WINDOW` and `LAB_LAST_WINDOW` unset:
 ```sh
 cargo run --locked --offline -- lab backtest lab/demo lab/demo/config.json
 cargo run --locked --offline -- lab export lab/demo lab/demo/config.json
-cargo test --locked --offline
-python3 -B -m unittest discover -s research -p test_brti.py
 ```
 
 The [fixture](lab/demo/) contains nine hand-constructed events. At second
