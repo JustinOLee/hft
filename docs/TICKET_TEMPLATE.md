@@ -11,7 +11,8 @@ specific enough for someone who has never seen the manager's chat.
 # <ID> — <observable outcome> / <stage>
 
 Manager and specialist role:
-Status and dependencies already integrated:
+Registry ID and link to docs/TICKETS.md:
+Dependencies already integrated:
 Target branch and code baseline:
 Assigned branch and worktree identifier:
 Owned files or subsystems:
@@ -50,7 +51,8 @@ Manager review findings and combined verification:
 
 ## Launch and review
 
-1. **Manager.** Commit the ticket before branching or supply a pinned ticket
+1. **Manager.** Register the assignment in [TICKETS.md](TICKETS.md).
+   Commit the ticket before branching or supply a pinned ticket
    revision separately. Create an isolated worktree and verify that the
    worker can access the ticket, fixtures and dependencies there. Identify
    an external handoff's context revision separately from the code base.

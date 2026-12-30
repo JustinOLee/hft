@@ -27,6 +27,10 @@ ownership and can verify their results independently. For consequential
 changes, assign a separate reviewer to challenge assumptions and reproduce
 the most important acceptance checks.
 
+Managers track assignments in the [Markdown registry](TICKETS.md).
+Claude Code is preferred for routine implementation and tests. Codex managers
+coordinate independent review. Each department keeps its own priorities.
+
 The manager gives the worker a short launch message with the exact checkout,
 base revision, ticket location and stage. Keep durable decisions in the
 ticket so the worker can start from a fresh conversation. Update the ticket
