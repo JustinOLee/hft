@@ -62,6 +62,7 @@ pub(super) fn run(dir: &str, mut cfg: Config, allow_incomplete: bool) -> Result<
         "estimated_results": report.estimated, "conflicting_results": report.conflicting,
         "unknown_results": report.unknown, "unmatched_resolutions": report.unmatched,
         "pnl": report.pnl, "est_pnl": report.est_pnl, "open_cost": report.open_cost,
+        "trimmed_shares": report.trimmed_shares, "conflict_paid": report.conflict_paid,
     });
     let mut out = std::io::stdout().lock();
     serde_json::to_writer_pretty(&mut out, &manifest)?;
