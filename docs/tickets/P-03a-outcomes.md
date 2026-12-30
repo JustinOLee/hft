@@ -1,7 +1,7 @@
 # P-03a — Official, estimated and unknown results are never mixed
 
 Manager and specialist: Platform Engineering Manager; simulation accounting specialist.
-Status: assigned 2026-12-30. Dependencies integrated: P-01, P-02, P-06 (`main` at `1f47f97`).
+Status: done 2026-12-30. Dependencies integrated: P-01, P-02, P-06 (`main` at `1f47f97`).
 Branch: `claude/p03a-outcomes`, integrating into `claude/sprint-results`.
 Owned files: `src/lab/{sim,paper,mod,audit}.rs`, `research/sweep.py`,
 `tests/{lab_demo,recovery,outcomes}.rs`, and a new `research/test_sweep.py`.
@@ -92,3 +92,10 @@ decision you made that this ticket does not settle, and docs that are now wrong.
 
 Excluded: contract and fee version records (P-03b), pending exposure and early
 settlement (P-04a), fill realism (P-05).
+
+## Outcome, 2026-12-30
+
+Specialist commit `4f5bc1a`. All criteria pass. On a real 15-minute recording, official plus estimated minus open
+cost equals the old single figure for each strategy tried. AC2's premise was wrong: the
+demo without its result is *unknown*, because it has no closing price, so that test adds
+one. `sweep.py` does not show `open_cost`.

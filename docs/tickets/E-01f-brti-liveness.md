@@ -1,7 +1,7 @@
 # E-01f — Tell a quiet Kalshi book from a dead connection
 
 Manager and specialist: Platform Engineering Manager; market-data recording specialist.
-Status: assigned 2026-12-30. Dependency integrated: E-01e (`claude/sprint-results` at `efc3ffc`).
+Status: done 2026-12-30. Dependency integrated: E-01e (`claude/sprint-results` at `efc3ffc`).
 Branch: `claude/e01f-liveness`, integrating into `claude/sprint-results`.
 Owned files: `src/brti.rs`, `research/brti_capture.py`, `research/test_brti.py`.
 Read-only: everything else. Offline only: no network, credentials, or live capture.
@@ -65,3 +65,9 @@ decisions, and docs that are now wrong.
 
 Excluded: live capture, reconnecting, client-sent Pings, the study's quote-age rule, and
 the lab recorder's own watchdog.
+
+## Outcome, 2026-12-30
+
+Specialist commit `7afd95d`. All criteria pass offline. AC2 could not run on the old code, so the new rule was
+disabled instead and its tests failed. The limit bounds silence, not delay: messages
+that keep arriving late still pass.

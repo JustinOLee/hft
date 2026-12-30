@@ -18,7 +18,8 @@ and never carry it over to another venue.
 | Kalshi KXBTC15M final value | Mean of 60 whole-second BRTI values in `[close − 60 s, close)` | 7 of 7 to the cent on `main`; 33 more reported in PR #2 |
 
 Use official results where they exist. A result estimated from other prices must be
-labelled and kept out of headline profit. **The lab does not do this yet** (P-03).
+labelled and kept out of headline profit. The lab does this since P-03a. If official
+results disagree, it settles on neither.
 
 ## Why
 

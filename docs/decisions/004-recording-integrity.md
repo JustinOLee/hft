@@ -1,7 +1,8 @@
 # 004: Recordings are kept unmodified and must show their gaps
 
 **Status:** Accepted, in use for lab recordings (added in PR #2). Core and BRTI logs
-have no sequence numbers of their own.
+have no sequence numbers of their own. BRTI files are gzip with a checked trailer, and
+their reader checks Kalshi's own sequence numbers.
 
 ## Problem
 

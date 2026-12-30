@@ -1,7 +1,7 @@
 # Architecture
 
 How this revision's code works, for someone about to change it. Last checked on
-2026-12-29 with the PR #2 changes included. The source wins if they disagree; fix
+2026-12-30. The source wins if they disagree; fix
 this page in the same change. For what is finished, broken, or awaiting review, see
 [PLATFORM_STATE.md](PLATFORM_STATE.md). For why, see [decisions/](decisions/).
 
@@ -67,20 +67,20 @@ reactor logs each action *before* carrying it out.
 | `sm.rs` | Books, order status, sequence gaps, the place/cancel exercise | `StateMachine::update` |
 | `book.rs`, `fixed.rs` | Kalshi book (bids only); exact price and quantity integers | `Book::apply_delta`, `parse` |
 | `action.rs`, `kalshi.rs` | What may be requested; signing and REST request shapes | `Action`, `Credentials` |
-| `brti.rs` | Read-only capture of one Kalshi book plus the BRTI index | `record` |
+| `brti.rs` | Read-only `.log.gz` capture of one Kalshi book plus the BRTI index; fails after 15 s with no data or ping | `record`, `follow` |
 
 ### Lab
 
 | File | Responsibility | Start at |
 | --- | --- | --- |
 | `lab/mod.rs` | `record`, `backtest`, `export`, `audit` commands | `cli` |
-| `lab/feeds.rs` | One recorder thread per feed, watchdog, market lookup, Ctrl-C | `record`, `stopping` |
+| `lab/feeds.rs` | One recorder thread per feed, watchdog, market lookup, clean stop on SIGINT, SIGTERM, SIGHUP | `record`, `stopping` |
 | `lab/source.rs` | Read one file strictly: order, sequence, end marker, cut-off tails | `Source::next` |
 | `lab/merge.rs` | Merge a session's files into one time-ordered stream | `MergedReader` |
 | `lab/validate.rs` | Reject malformed messages before the simulator sees them | `message` |
 | `lab/audit.rs` | Print a manifest: file hashes, settings, coverage, exclusions | `run` |
 | `lab/sim.rs` | Simulator: spot, windows, simulated orders, scoring | `Sim::update_parsed`, `evaluate` |
-| `lab/pmbook.rs`, `lab/paper.rs` | Polymarket book; cash, fills, fees, settlement | `PmBook`, `Paper::buy` |
+| `lab/pmbook.rs`, `lab/paper.rs` | Polymarket book; cash, fills, fees, payouts | `PmBook`, `Paper::buy` |
 | `lab/model.rs`, `lab/vol.rs` | P(Up) and the volatility estimate | `prob_up_avg`, `Vol` |
 | `lab/strategy.rs`, `lab/config.rs` | Strategies; every setting and its default | `Strategy`, `Config` |
 
@@ -120,9 +120,14 @@ needs them. The lab's settings come from a separate config file.
    the books were lost or the spot price is stale.
 2. Fill simulated orders whose delay has passed, using the book *before* this event.
 3. Apply the event to spot, book, market, or result. A crossed book is excluded
-   until its next snapshot, and orders in that market are dropped.
+   until its next snapshot, and orders in that market are dropped. A market's first
+   official result pays out its shares at once.
 4. If `eval_ms` has passed, ask the strategy for `Intent`s. Skip and count the
-   evaluation if spot, either book, or the reference price is missing.
+   evaluation if spot, either book, or the reference price is missing. Each order is
+   cut to fit `max_shares` and unreserved cash, counting orders still on the way.
+
+At the end, `finish` classifies each market as official, estimated, conflicting, or
+unknown, and keeps their money apart ([rules](tickets/P-03a-outcomes.md#definitions)).
 
 Nothing happens between events, so in a quiet period a due order waits for the
 next one.
@@ -178,10 +183,10 @@ best YES ask = $1 − best NO bid.
 - The lab is built around five-minute BTC Up/Down markets (P-09, P-12).
 - Simulated orders do not use up recorded depth, and maker fills assume first
   place in line (P-05).
-- The lab settles everything at the end of a run, so payouts cannot be reused (P-04).
+- Lab money is floating point, and recorded depth can be bought repeatedly (P-04, P-05).
 - Binary WebSocket messages are logged as a length only.
 - In `net.rs` and `http.rs`, DNS, connecting, handshakes, requests, and writes have
   no timeout. A silent server can hold a lab recorder thread, so a second Ctrl-C
-  force-quits. SIGTERM and a closed terminal are not handled (P-11).
+  or SIGTERM force-quits. SIGKILL and power loss still cut a recording off.
 
 Ticket IDs refer to the [backlog](PLATFORM_BACKLOG.md).

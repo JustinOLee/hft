@@ -1,7 +1,7 @@
 # P-04a — Settle when results arrive, and count orders already on the way
 
 Manager and specialist: Platform Engineering Manager; simulation accounting specialist.
-Status: assigned 2026-12-30. Dependency integrated: P-03a (`claude/sprint-results` at `f4cac6b`).
+Status: done 2026-12-30. Dependency integrated: P-03a (`claude/sprint-results` at `f4cac6b`).
 Branch: `claude/p04a-ledger`, integrating into `claude/sprint-results`.
 Owned files: `src/lab/{sim,paper,strategy,audit}.rs` and a new `tests/ledger.rs`.
 Read-only: everything else, including `tests/outcomes.rs`, whose expectations must
@@ -88,3 +88,10 @@ synthetic data before and after, and explain each difference.
 
 Excluded: used-up book depth and queue position (P-05), and exact integer money, which
 needs its own ticket because it touches every fill calculation.
+
+## Outcome, 2026-12-30
+
+Specialist commit `e1236b8`. All criteria pass, including 60 random sessions of 3,000 events checked after every
+event. Paid-out shares still count toward `max_shares`. Maker quotes near the limit
+shrink or are skipped until the old quote's cancel arrives. Reserving at the limit
+price is strict: `always_up` needs about $9.90 free for 10 shares.

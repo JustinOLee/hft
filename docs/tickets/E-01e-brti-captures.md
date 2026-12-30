@@ -1,7 +1,7 @@
 # E-01e — BRTI captures: compressed files, and an honest look at quiet books
 
 Manager and specialist: Platform Engineering Manager; market-data recording specialist.
-Status: assigned 2026-12-30. Dependency integrated: E-01a recorder (`main` at `1f47f97`).
+Status: done 2026-12-30. Dependency integrated: E-01a recorder (`main` at `1f47f97`).
 Branch: `claude/e01e-brti`, integrating into `claude/sprint-results`.
 Owned files: `src/brti.rs`, `src/eventlog.rs`, `research/brti_capture.py`,
 `research/brti_response.py`, `research/test_brti.py`.
@@ -72,3 +72,10 @@ agents may be building at the same time, so repeat the timing and report the spr
 
 Excluded: live capture, choosing markets near the strike, retention policy, lag
 conclusions, and any order code.
+
+## Outcome, 2026-12-30
+
+Specialist commit `c985dbb`. All criteria pass or are reported. On this 2-core ARM VM, median time per logged line
+was 3.0 µs with gzip and 3.3 µs plain, p99 8.7–10.4 against 9.8–12.6 µs, on synthetic
+messages. AC10's reasoning was incomplete: a dead connection leaves no sequence gap.
+E-01f fixes that. No live capture was made.

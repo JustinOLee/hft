@@ -87,12 +87,26 @@ always_up                  -1.20      4    0.07        4       4  0.1810  0.1502
 (The numbers above are only an example. Our first real 25-minute session
 is in [RESEARCH.md](RESEARCH.md).)
 
-- **pnl $**: profit or loss in paper dollars.
-- **windows / traded**: how many windows had a known result, and how many
-  we traded in.
-- **brier / market**: how good the forecasts were. `brier` is our model,
+- **pnl $**: profit or loss in paper dollars, from markets with an official
+  result only.
+- **fills / fees**: every trade, whatever happened to its market.
+- **windows / traded**: how many windows had an official or estimated result,
+  and how many with an official result we traded in.
+- **brier / market**: how good the forecasts were on official results (`-` if
+  there were none). `brier` is our model,
   `market` is the Up price itself, scored at the same moments. Lower is
   better, and 0.25 is a coin flip. See STRATEGIES.md.
+
+Each row then continues with `name=value` entries:
+
+- **official, estimated, conflicting, unknown**: how many markets ended each way.
+  `unmatched` counts results for markets we never saw.
+- **est_pnl**: profit from estimated results. It is a guess, so don't add it to `pnl $`.
+- **open_cost**: money spent in markets with no usable result. Not a profit or a loss,
+  but check it: a flat `pnl $` can hide a lot of unsettled money.
+- **conflict_paid**: cash paid on a result that was later disputed.
+- **trimmed_shares**: shares asked for beyond `max_shares`, added up over every
+  decision. It is not the number that would have filled.
 
 The header line also says how often **"Coinbase close ≥ open"** agreed
 with the **official** result. The market settles on Chainlink's price, not
@@ -110,11 +124,11 @@ All in a JSON file (see `lab/configs/`). Anything left out keeps its default.
 | `strategy` | `fair_value_taker` | which strategy | `fair_value_maker`, `always_up`, `none` |
 | `spot_source` | `coinbase` | BTC price from `coinbase`, `kraken`, or `mean` of both | `mean` (closer to Chainlink, RESEARCH.md E12) |
 | `maker_fee_rate` | 0 | fee for resting orders (Polymarket: 0, plus rebates we ignore) | |
-| `budget` | 1000 | paper dollars to start | 100, unlimited-ish 1e9 |
+| `budget` | 1000 | paper dollars to start; unfilled orders reserve their worst-case cost | 100, unlimited-ish 1e9 |
 | `fee_rate` | 0.05 | fee = rate × shares × p × (1−p); Polymarket's official taker rate for these markets (makers pay 0) | 0 to see the pre-fee edge; 0.07 = Kalshi |
 | `edge` | 0.05 | buy only if fair value − price ≥ this | 0.01 … 0.15 |
 | `shares` | 10 | shares per order | |
-| `max_shares` | 100 | most shares of one side per window | |
+| `max_shares` | 100 | most shares of one side per window, counting orders on the way | |
 | `no_trade_last_s` | 10 | stop trading this close to the end | 0, 30, 60 |
 | `model` | `avg60` | settlement rule: `avg60` (real) or `point` (end vs start price) | compare both |
 | `vol_halflife_s` | 1800 | how fast the volatility estimate reacts | 60, 300, 7200 |

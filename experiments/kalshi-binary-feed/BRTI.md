@@ -13,7 +13,7 @@ A new session directory is required. Select the active ticker, its published
 floor strike and its UTC close from the GET response. Start more than a minute
 before close and choose a duration that runs several seconds past it.
 The example uses shell variables for the ticker, duration, close in epoch
-milliseconds and strike in dollars. Allow disk space for uncompressed JSONL.
+milliseconds and strike in dollars. Captures are gzip-compressed JSONL.
 
 ```sh
 cargo build --locked
@@ -61,6 +61,13 @@ capture. The requested duration covers both readers and includes startup time.
 Initial DNS/TCP/TLS setup uses the existing client and can outlast that duration.
 A completed file alone does not establish coverage of the final minute.
 
+Kalshi sends a ping after 10 seconds without data. The recorder logs these as
+`ws_ping`, and a capture fails after more than 15 seconds with neither data nor a
+ping. The analysis checks the book log again and leaves quotes blank after its last
+data or ping. This separates a quiet book from a dead connection, but does not show
+that messages arrived on time. Captures made before this change are rejected if their
+longest silence exceeds the limit.
+
 - Separate source label to Kalshi receipt, receipt to Kalshi send timestamp,
   and local log timestamp minus send timestamp. Only the middle interval uses
   Kalshi timestamps at both ends. Clock offsets can dominate cross-host intervals.
@@ -77,7 +84,8 @@ A completed file alone does not establish coverage of the final minute.
   toward YES if the projection exceeds the strike and toward NO otherwise.
   Skip projection ties. Use counts 1 through 58 with the following pre-close
   tick, requiring observed intervals of 0.5–1.5 seconds, positive spreads and
-  both quote ages at most one second. Report exclusions through the denominator.
+  report results with no quote-age limit and with a one-second limit, side by side.
+  The pilot below used one second only. Report exclusions through the denominator.
   A missing outcome-side bid makes the midpoint unavailable.
 - This diagnostic cannot identify price lag. A directional trend, a quote near
   its payout bound, or competing information can also explain the result.

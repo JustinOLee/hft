@@ -1,7 +1,7 @@
 # P-11a — A stopped VM or closed terminal still finishes the recording
 
 Manager and specialist: Platform Engineering Manager; Unix process specialist.
-Status: assigned 2026-12-30. Dependency integrated: PR #2 stage A (`main` at `1f47f97`).
+Status: done 2026-12-30. Dependency integrated: PR #2 stage A (`main` at `1f47f97`).
 Branch: `claude/p11a-signals`, integrating into `claude/sprint-results`.
 Owned files: `src/lab/feeds.rs`, `Cargo.toml` and `Cargo.lock` if truly needed.
 Read-only: everything else. Offline only: use the fake feeds in the existing tests and
@@ -68,3 +68,9 @@ shutdown grace period.
 
 Excluded: timeouts for blocking network calls, a health report, `systemd` units, and
 the trading core's own shutdown. Those remain in P-11.
+
+## Outcome, 2026-12-30
+
+Specialist commit `76c7d79`. All criteria pass with fake feeds. Not tried on a real VM stop or closed terminal.
+SIGKILL, power loss, or a network call blocked past the shutdown grace period still
+cut a file off.
