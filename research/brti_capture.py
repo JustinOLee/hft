@@ -1,8 +1,10 @@
 """Validate a brti-record session and align the book by local observation time."""
 import argparse
 import csv
+import gzip
 import json
 import statistics
+import zlib
 from decimal import Decimal
 from pathlib import Path
 
@@ -12,14 +14,41 @@ MINUTE = 60_000
 QUARTER = 15 * MINUTE
 
 
-def messages(path, channel, ticker):
-    """One socket per file. Reject a broken stream instead of filling its gaps."""
+def log_path(directory, feed):
+    """New captures are gzip, old ones plain. Never guess between two files."""
+    found = [p for p in (directory / f"{feed}.log", directory / f"{feed}.log.gz") if p.exists()]
+    if len(found) != 1:
+        problem = "both {0}.log and {0}.log.gz exist" if found else "neither {0}.log nor {0}.log.gz exists"
+        raise ValueError(f"{directory}: {problem.format(feed)}")
+    return found[0]
+
+
+def open_log(path):
+    """Open a capture as text. A gzip file is checked to its trailer first, so
+    damage anywhere in it is reported before any line is used."""
+    if path.suffix != ".gz":
+        return path.open()
+    try:
+        with gzip.open(path, "rb") as f:
+            while f.read(1 << 20):
+                pass
+    except (EOFError, gzip.BadGzipFile, zlib.error) as e:
+        raise ValueError(f"{path}: damaged or cut-off gzip: {e}") from e
+    return gzip.open(path, "rt")
+
+
+def messages(path, channel, ticker, coverage=None):
+    """One socket per file. Reject a broken stream instead of filling its gaps.
+
+    If given, coverage["end"] receives the time of the capture_end record."""
     sid = None
     expected = 1
     last = 0
     ended = False
-    with path.open() as rows:
-        start = json.loads(next(rows))
+    with open_log(path) as rows:
+        start = json.loads(next(rows, "null"))
+        if start is None:
+            raise ValueError(f"{path}: empty capture")
         if start["kind"] != "start" or start["data"]["version"] != 1 or start["data"]["ticker"] != ticker:
             raise ValueError(f"{path}: incompatible capture")
         for row in rows:
@@ -31,6 +60,8 @@ def messages(path, channel, ticker):
                 ended = event["data"]["ok"]
                 if not ended:
                     raise ValueError(f"{path}: failed capture")
+                if coverage is not None:
+                    coverage["end"] = last
             if event["kind"] != "ws_in":
                 continue
             frame = json.loads(event["data"])
@@ -98,6 +129,13 @@ def quotes(frames, ticker):
 
 
 def align(rows, stream):
+    # A book sends nothing while nothing changes, so the last quote can be old
+    # and still be the book: in a complete sequence any change in between would
+    # have appeared. So book_ns is kept, not expired here; each study picks its
+    # own age limit. The limit of that argument: a sequence with no gap shows no
+    # message was lost before the last one received, not that messages arrived
+    # promptly. A stalled or silently dead connection looks exactly like a quiet
+    # market until a later message arrives.
     # Ties use the preceding quote. Drain the full stream to verify its end.
     i = n = 0
     prev = (None, None, None)
@@ -113,10 +151,20 @@ def align(rows, stream):
 
 
 def report(directory, output):
-    with (directory / "book.log").open() as f:
-        ticker = json.loads(next(f))["data"]["ticker"]
-    rows = list(index_rows(messages(directory / "brti.log", "cfbenchmarks_value", ticker)))
-    n = align(rows, quotes(messages(directory / "book.log", "orderbook_delta", ticker), ticker))
+    book_log, brti_log = log_path(directory, "book"), log_path(directory, "brti")
+    with open_log(book_log) as f:
+        start = json.loads(next(f, "null"))
+        if start is None:
+            raise ValueError(f"{book_log}: empty capture")
+        ticker = start["data"]["ticker"]
+    rows = list(index_rows(messages(brti_log, "cfbenchmarks_value", ticker)))
+    coverage = {}
+    n = align(rows, quotes(messages(book_log, "orderbook_delta", ticker, coverage), ticker))
+    # The two readers stop separately. After the book's capture ended nothing
+    # was watching it, so no quote is valid there, however recent.
+    for row in rows:
+        if row["local_ns"] >= coverage["end"]:
+            row.update(book_ns=None, bid=None, ask=None)
     print(ticker, len(rows), "index ticks,", n, "book frames")
     for field in ("source_to_received_ms", "received_to_send_ms", "local_minus_send_ms"):
         values = sorted(r[field] for r in rows)

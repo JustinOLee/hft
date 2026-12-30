@@ -1,15 +1,76 @@
 """Synthetic fixtures for offline capture checks. No network or credentials."""
+import csv
+import gzip
 import io
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from decimal import Decimal
 from pathlib import Path
 
-from brti_capture import align, index_rows, messages, quotes
+from brti_capture import align, index_rows, messages, quotes, report
 from brti_history import compare
-from brti_response import pairs
+from brti_response import describe, pairs
+
+
+def capture_logs(book_quiet=range(10, 40), book_seqs=None, ok=True, book_end=None):
+    """A synthetic one-minute capture as text. Index tick i arrives at 1000+i
+    seconds; the book changes 1 ms before each tick except those in book_quiet."""
+    def line(ts, kind, data):
+        return json.dumps(dict(ts=ts, kind=kind, data=data)) + "\n"
+
+    def log(channel, frames, end, ok=True):
+        text = line(1, "start", {"version": 1, "ticker": "T"})
+        text += line(2, "ws_in", json.dumps({"type": "subscribed", "msg": {"channel": channel, "sid": 1}}))
+        text += "".join(line(ts, "ws_in", json.dumps(frame)) for ts, frame in frames)
+        return text + line(end, "capture_end", {"ok": ok})
+
+    end = 2000 * 10**9
+    ticks, books = [], []
+    for i in range(61):
+        at, source = (1000 + i) * 10**9, 840000 + i * 1000
+        raw = json.dumps({"id": "BRTI", "time": source, "value": "100" if i else "160"})
+        ticks.append((at, dict(type="cfbenchmarks_value", sid=1, seq=i + 1, sending_ts_ms=source,
+                               msg=dict(index_id="BRTI", received_at=source, data=raw))))
+        if i == 0:
+            books.append((at - 10**6, dict(type="orderbook_snapshot", msg=dict(
+                market_ticker="T", yes_dollars_fp=[["0.31", "5"]], no_dollars_fp=[["0.67", "5"]]))))
+        elif i not in book_quiet:
+            books.append((at - 10**6, dict(type="orderbook_delta", msg=dict(
+                market_ticker="T", price_dollars="0.20", side="yes", delta_fp="1"))))
+    for n, (_, frame) in enumerate(books, 1):
+        frame.update(sid=1, seq=n)
+    for n, seq in (book_seqs or {}).items():
+        books[n][1]["seq"] = seq
+    if book_end:
+        books = [b for b in books if b[0] < book_end]
+    return {"book": log("orderbook_delta", books, book_end or end, ok),
+            "brti": log("cfbenchmarks_value", ticks, end)}
+
+
+def write_capture(directory, logs, suffix=".log.gz"):
+    for feed, text in logs.items():
+        data = text.encode()
+        (directory / (feed + suffix)).write_bytes(gzip.compress(data) if suffix.endswith(".gz") else data)
+
+
+def run_report(directory):
+    """Return the printed lines and the CSV text."""
+    output = directory / "aligned.csv"
+    output.unlink(missing_ok=True)
+    with redirect_stdout(io.StringIO()) as out:
+        report(directory, output)
+    return out.getvalue(), output.read_text()
+
+
+def table(text):
+    header, *rows = [line.split() for line in text.splitlines()[1:]]
+    # "1000 ms" splits in two; join it back.
+    return [dict(zip(header, [" ".join(r[:len(r) - len(header) + 1])] + r[len(r) - len(header) + 1:]))
+            for r in rows]
 
 
 class CaptureTest(unittest.TestCase):
@@ -64,7 +125,7 @@ class CaptureTest(unittest.TestCase):
         self.assertEqual([p for p, *_ in pairs(rows, 900000)], [101]*58)
         rows[2]["price"] = "220"
         rows[2]["book_ns"] = 1
-        result = list(pairs(rows, 900000))
+        result = list(pairs(rows, 900000, 10**9))
         self.assertEqual(len(result), 56)
         self.assertEqual(result[0][0], 103)  # stale quote, still a valid index price
 
@@ -81,6 +142,130 @@ class CaptureTest(unittest.TestCase):
                     rows[:8]+[dict(rows[8], local_ns=1)]+rows[9:]]:
             with self.assertRaises(ValueError):
                 list(pairs(bad, 900000))
+
+    def test_compressed_and_plain_captures_give_identical_results(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            results = []
+            for suffix in (".log", ".log.gz"):
+                directory = Path(tmp) / suffix[1:]
+                directory.mkdir()
+                write_capture(directory, capture_logs(), suffix)
+                results.append(run_report(directory))
+            self.assertEqual(*results)
+            self.assertIn("61 index ticks, 31 book frames", results[0][0])
+
+    def test_damaged_gzip_is_rejected_by_name(self):
+        for feed in ("book", "brti"):
+            data = gzip.compress(capture_logs()[feed].encode())
+            damaged = {
+                "cut mid-stream": data[:len(data) // 2],
+                "no trailer": data[:-8],
+                "bad checksum": data[:-8] + bytes([data[-8] ^ 1]) + data[-7:],
+                "bad body": data[:20] + bytes(20) + data[40:],
+                "empty file": b"",
+            }
+            for name, content in damaged.items():
+                with self.subTest(feed=feed, damage=name), tempfile.TemporaryDirectory() as tmp:
+                    directory = Path(tmp)
+                    write_capture(directory, capture_logs())
+                    (directory / f"{feed}.log.gz").write_bytes(content)
+                    with redirect_stdout(io.StringIO()) as out:
+                        with self.assertRaisesRegex(ValueError, f"{feed}.log.gz"):
+                            report(directory, directory / "aligned.csv")
+                    self.assertEqual(out.getvalue(), "")
+                    self.assertFalse((directory / "aligned.csv").exists())
+
+    def test_both_or_neither_file(self):
+        for feed in ("book", "brti"):
+            with self.subTest(feed=feed), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                write_capture(directory, capture_logs())
+                (directory / f"{feed}.log").write_text(capture_logs()[feed])
+                with self.assertRaisesRegex(ValueError, f"both {feed}.log and"):
+                    report(directory, None)
+                (directory / f"{feed}.log").unlink()
+                (directory / f"{feed}.log.gz").unlink()
+                with self.assertRaisesRegex(ValueError, f"neither {feed}.log nor"):
+                    report(directory, None)
+
+    def test_quiet_book_is_kept_without_an_age_limit(self):
+        # The book is unchanged for 30 s: ticks 10..39 see the change made just
+        # before tick 9. At 1 s, ticks 10..39 are stale, which removes the pairs
+        # starting at ticks 9..39: 31 of the 58 (starting ticks 1..58).
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            write_capture(directory, capture_logs())
+            run_report(directory)
+            with (directory / "aligned.csv").open(newline="") as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual(len(list(pairs(rows, 900000))), 58)
+            self.assertEqual(len(list(pairs(rows, 900000, 10**9))), 27)
+
+    def test_side_by_side_rows(self):
+        # Ages at ticks 9..39 are 1 ms, 1001 ms, ... 30001 ms; all others 1 ms.
+        rows = self.minute()
+        for i in range(10, 40):
+            rows[i]["book_ns"] = rows[9]["book_ns"]
+        def run(*extra):
+            with redirect_stdout(io.StringIO()) as out:
+                describe(iter(rows), 900000, Decimal("50"), *extra)
+            return table(out.getvalue())
+        unlimited, one_second = run()
+        self.assertEqual([unlimited[k] for k in ("limit", "eligible", "ties", "excluded")],
+                         ["none", "58", "0", "0"])
+        # 59 distinct quotes (ticks 1..59), 30 of them older than 1 ms: 1001..30001.
+        self.assertEqual((unlimited["age_median_ms"], unlimited["age_max_ms"]), ("1001.0", "30001.0"))
+        self.assertEqual([one_second[k] for k in ("limit", "eligible", "excluded", "age_max_ms")],
+                         ["1000 ms", "27", "31", "1.0"])
+        third = run(5001)[2]
+        # Ticks 10..14 are within 5001 ms, so pairs starting at 14..39 drop out.
+        self.assertEqual([third[k] for k in ("limit", "eligible", "excluded", "age_max_ms")],
+                         ["5001 ms", "32", "26", "5001.0"])
+        rows = [dict(r, ask="") for r in self.minute()]
+        self.assertEqual({r["mean_cents"] for r in run()}, {"-"})
+
+    def test_command_line_extra_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "aligned.csv"
+            rows = self.minute()
+            with path.open("w", newline="") as f:
+                writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+            script = Path(__file__).with_name("brti_response.py")
+            command = [sys.executable, "-B", str(script), str(path), "900000", "50"]
+            run = lambda *extra: subprocess.run(command + list(extra), capture_output=True, text=True)
+            self.assertEqual(len(table(run().stdout)), 2)
+            self.assertEqual(len(table(run("--max-quote-age-ms", "5000").stdout)), 3)
+            self.assertNotEqual(run("--max-quote-age-ms", "0").returncode, 0)
+
+    def test_unusable_quotes_are_excluded_at_any_age(self):
+        bad = {"no quote yet": dict(book_ns="", bid="", ask=""), "no ask": dict(ask=""),
+               "no bid": dict(bid=""), "crossed": dict(bid="0.34"), "locked": dict(bid="0.33")}
+        for name, change in bad.items():
+            for limit in (None, 10**9, 60 * 10**9):
+                rows = self.minute()
+                rows[20].update(change)
+                with self.subTest(name=name, limit=limit):
+                    self.assertEqual(len(list(pairs(rows, 900000, limit))), 56)
+
+    def test_gap_or_failed_capture_is_rejected_before_output(self):
+        for logs, reason in [(capture_logs(book_seqs={5: 7}), "expected sid"),
+                             (capture_logs(ok=False), "failed capture")]:
+            with self.subTest(reason), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                write_capture(directory, logs)
+                with self.assertRaisesRegex(ValueError, reason):
+                    report(directory, directory / "aligned.csv")
+                self.assertFalse((directory / "aligned.csv").exists())
+
+    def test_no_quote_after_the_book_capture_ended(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            write_capture(directory, capture_logs(book_quiet=(), book_end=1050 * 10**9))
+            _, text = run_report(directory)
+            rows = list(csv.DictReader(io.StringIO(text)))
+            self.assertEqual([bool(r["bid"]) for r in rows], [True] * 50 + [False] * 11)
 
     def test_half_open_history_and_missing_second(self):
         with tempfile.TemporaryDirectory() as tmp:
