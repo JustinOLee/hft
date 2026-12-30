@@ -47,6 +47,10 @@ pub(super) fn run(dir: &str, mut cfg: Config, allow_incomplete: bool) -> Result<
         files.push(json!({"coverage":c, "bytes":digest.0, "sha256":digest.1}));
     }
     let (_, binary) = fingerprint(&std::env::current_exe()?)?;
+    let fees = cfg.fees()?;
+    let assumptions = fees.describe(&cfg.model);
+    // The resolved config shows the numbers charged, whoever supplied them.
+    (cfg.fee_rate, cfg.maker_fee_rate) = (Some(fees.taker), Some(fees.maker));
     let manifest = json!({
         "manifest_version": 1,
         "checkout_revision": git(&["rev-parse", "HEAD"]),
@@ -65,6 +69,9 @@ pub(super) fn run(dir: &str, mut cfg: Config, allow_incomplete: bool) -> Result<
         "trimmed_shares": report.trimmed_shares, "conflict_paid": report.conflict_paid,
         "depth_blocked": report.depth_blocked,
         "late_orders": report.late_orders,
+        "assumptions": assumptions, "fee_mismatch": report.fee_mismatch,
+        "fee_evidence": {"confirmed": report.fee_confirmed, "mismatched": report.fee_mismatch,
+                         "without_evidence": report.fee_without_evidence},
     });
     let mut out = std::io::stdout().lock();
     serde_json::to_writer_pretty(&mut out, &manifest)?;

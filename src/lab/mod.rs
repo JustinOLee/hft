@@ -19,9 +19,11 @@
 //!     strategy.rs  look at it all, decide what to buy
 //!     paper.rs     fill orders against the real book, with fake money
 //!   config.rs    every lever, loaded from a JSON file (see lab/configs/)
+//!   assumptions.rs  named fee schedules and the one supported contract
 //!
 //! See docs/LAB.md for the plan and docs/STRATEGIES.md for the ideas.
 
+pub mod assumptions;
 pub mod config;
 pub mod feeds;
 pub mod merge;
@@ -96,9 +98,18 @@ pub fn cli(args: &[String]) -> Result<(), Error> {
             }
             let r = sim.finish()?;
             eprintln!("exported; {} windows with results", r.windows);
+            warn_fee_mismatch(r.fee_mismatch);
             Ok(())
         }
         _ => Err(USAGE.into()),
+    }
+}
+
+/// One warning however many configs ran; each row and audit has its count.
+fn warn_fee_mismatch(markets: u32) {
+    if markets > 0 {
+        eprintln!("warning: the recorded fee differs from the fee charged in up to {markets} market(s); \
+                   see fee_mismatch. The run's own rates were charged.");
     }
 }
 
@@ -138,6 +149,7 @@ fn backtest(dir: &str, configs: &[&String], verbose: bool, allow_incomplete: boo
     }
     let reports: Vec<sim::Report> = sims.into_iter().map(|s| s.finish()).collect::<Result<_, _>>()?;
 
+    warn_fee_mismatch(reports.iter().map(|r| r.fee_mismatch).max().unwrap_or(0));
     if let Some(ns) = events.cutoff_ns {
         println!("INCOMPLETE: replay stopped at {ns} ns");
     }

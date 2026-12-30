@@ -28,6 +28,9 @@
 //! or better does (at least the best bid's size), and only what sellers bring
 //! beyond that reaches us. Neither is a bound on what would really happen.
 //!
+//! Fees: the run charges its own rates (assumptions.rs). What a `market`
+//! record says about fees is only compared with them.
+//!
 //! Money: a market is paid out when its first official result is processed.
 //! Every unfilled order counts toward `max_shares` and reserves cash, so
 //! orders still on the way cannot overshoot a limit or spend the same dollar.
@@ -37,6 +40,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde_json::Value;
 
 use crate::event::{Event, Kind};
+use crate::lab::assumptions::{self, Fees};
 use crate::lab::config::Config;
 use crate::lab::feeds::{COINBASE_CONN, KRAKEN_CONN, POLY_WS_CONN};
 use crate::lab::model;
@@ -83,6 +87,9 @@ struct Window {
     /// (model P(up), market mid of Up), sampled at each evaluation, to score
     /// both forecasts once we know the answer.
     forecasts: Vec<(f64, Option<f64>)>,
+    /// Whether the recorded fee agrees with ours: None until a `market` record
+    /// says anything, and false for good after one disagrees.
+    fee_agrees: Option<bool>,
 }
 
 /// How much we know about how a market ended (the bool is "Up won").
@@ -196,6 +203,7 @@ pub struct Exclusions {
 pub struct Sim {
     exclusions: Exclusions,
     cfg: Config,
+    fees: Fees,
     strat: Box<dyn Strategy>,
     now: u64,
     spot: Option<f64>,
@@ -241,6 +249,7 @@ pub const EXPORT_HEADER: &str =
 impl Sim {
     pub fn new(cfg: Config) -> Result<Sim, Error> {
         cfg.validate()?;
+        let fees = cfg.fees()?;
         let avg_rule = match cfg.model.as_str() {
             "avg60" => true,
             "point" => false,
@@ -256,8 +265,9 @@ impl Sim {
             exclusions: Exclusions::default(),
             strat: strategy::build(&cfg)?,
             vol: Vol::new(cfg.vol_prior, cfg.vol_halflife_s),
-            paper: Paper::new(cfg.budget, cfg.fee_rate),
+            paper: Paper::new(cfg.budget, fees.taker),
             cfg,
+            fees,
             now: 0,
             spot: None,
             spot_ts: 0,
@@ -700,7 +710,7 @@ impl Sim {
         let (window, outcome, price) = (r.window, r.outcome, r.price);
         #[cfg(test)]
         let seq = r.seq;
-        let Some(f) = self.paper.fill_maker(self.now, window, outcome, price, n, self.cfg.maker_fee_rate) else { return 0.0 };
+        let Some(f) = self.paper.fill_maker(self.now, window, outcome, price, n, self.fees.maker) else { return 0.0 };
         #[cfg(test)]
         self.maker_log.push((seq, f.shares));
         if self.cfg.verbose {
@@ -724,8 +734,11 @@ impl Sim {
         let down = d["down_token"].as_str().unwrap_or("").to_string();
         self.tokens.insert(up.clone(), (start, Outcome::Up));
         self.tokens.insert(down.clone(), (start, Outcome::Down));
+        let agrees = self.fees.recorded_agrees(d);
         let w = self.windows.entry(start).or_default();
         (w.start, w.end, w.up_token, w.down_token) = (start, end, up, down);
+        // Silence never erases evidence, and agreement never erases a mismatch.
+        w.fee_agrees = w.fee_agrees.into_iter().chain(agrees).reduce(|a, b| a && b);
     }
 
     /// The configured window in progress, including periods without inputs.
@@ -872,9 +885,9 @@ impl Sim {
     /// rates up to 1), so that is at the limit.
     fn worst_cost(&self, limit: f64, maker: bool) -> f64 {
         let (price, rate) = if maker {
-            (limit, self.cfg.maker_fee_rate)
+            (limit, self.fees.maker)
         } else {
-            (limit + 1e-9, self.cfg.fee_rate) // `Paper::buy`'s price tolerance
+            (limit + 1e-9, self.fees.taker) // `Paper::buy`'s price tolerance
         };
         let price = price.clamp(0.0, 1.0);
         price + rate * price * (1.0 - price)
@@ -910,7 +923,7 @@ impl Sim {
             out.flush()?;
         }
         let mut r = Report { exclusions: self.exclusions, name: self.cfg.name.clone(), maker_queue: self.cfg.maker_queue.clone(),
-                             start_cash: self.cfg.budget, ..Report::default() };
+                             start_cash: self.cfg.budget, fees_label: self.fees.label(), ..Report::default() };
         let (mut model_sq, mut market_sq) = (0.0, 0.0);
         let filled: BTreeSet<u64> = self.paper.fills.iter().map(|f| f.window).collect();
         // Disputed markets already paid: no shares left, but in `open_cost`.
@@ -921,6 +934,16 @@ impl Sim {
             if w.end == 0 {
                 r.unmatched += 1;
                 continue;
+            }
+            // Only markets the run was limited to: a fee change is handled by
+            // splitting a session with first_window / last_window.
+            let (first, last) = (self.cfg.first_window, self.cfg.last_window);
+            if start >= first && (last == 0 || start <= last) {
+                match w.fee_agrees {
+                    Some(true) => r.fee_confirmed += 1,
+                    Some(false) => r.fee_mismatch += 1,
+                    None => r.fee_without_evidence += 1,
+                }
             }
             let up_won = match w.status(self.avg_rule) {
                 Status::Official(up_won) => up_won,
@@ -1024,6 +1047,12 @@ enum SpotSource {
 
 /// The JSON inside a websocket message, if the sim cares about this event.
 pub fn parse_message(ev: &Event) -> Result<Option<Value>, Error> {
+    // Before validation, whose error would not name the market.
+    if let Kind::Other(kind, market) = &ev.kind {
+        if kind == "market" {
+            assumptions::check_contract(market)?;
+        }
+    }
     super::validate::message(ev).map_err(|reason| {
         format!("malformed=1 conn={} ts_ns={} aborted: {reason}", ev.conn, ev.ts).into()
     })
@@ -1049,6 +1078,13 @@ pub struct Report {
     pub name: String,
     /// The `maker_queue` the run used, for every strategy.
     pub maker_queue: String,
+    /// The fee schedule's id, or "custom" (assumptions.rs).
+    pub fees_label: &'static str,
+    /// Markets (within the window levers) whose recorded fee agrees with the
+    /// run's rates, disagrees, or was not recorded.
+    pub fee_confirmed: u32,
+    pub fee_mismatch: u32,
+    pub fee_without_evidence: u32,
     #[allow(dead_code)] // tests check the cash identity with it
     pub start_cash: f64,
     /// Cash at the end, after official and estimated payouts. Always
@@ -1129,6 +1165,8 @@ impl Report {
             + &format!(" trimmed_shares={:.2} conflict_paid={:.2}", self.trimmed_shares, self.conflict_paid)
             + &format!(" depth_blocked={:.2}", self.depth_blocked)
             + &format!(" late_orders={}", self.late_orders)
+            + &format!(" fees={} fee_mismatch={}", self.fees_label, self.fee_mismatch)
+            // Stays last.
             + &format!(" maker_queue={}", self.maker_queue)
     }
 }
@@ -1225,8 +1263,7 @@ mod tests {
         assert_cash_identity(&r);
     }
 
-    #[test]
-    fn maker_bids_fill_on_trades_and_pairs() {
+    fn maker_session() -> Vec<Event> {
         // Model says 50/50 (spot = reference). Up trades 38/42, so the maker
         // bids 39c for Up (11c under fair). Down trades 56/60: 57c is over
         // fair, so no Down bid.
@@ -1251,16 +1288,44 @@ mod tests {
             ev(1400.0, 21, Kind::Other("resolution".into(), json!({ "start": 1000, "up_won": true }))),
         ]);
         evs.sort_by_key(|e| e.ts);
-        let cfg = Config { strategy: "fair_value_maker".into(), edge: 0.05, ..Config::default() };
+        evs
+    }
+
+    fn make(cfg: Config) -> Report {
+        let cfg = Config { strategy: "fair_value_maker".into(), edge: 0.05, ..cfg };
         let mut sim = Sim::new(cfg).unwrap();
-        for e in &evs {
+        for e in &maker_session() {
             sim.update(e).unwrap();
         }
-        let r = sim.finish().unwrap();
+        sim.finish().unwrap()
+    }
+
+    #[test]
+    fn maker_bids_fill_on_trades_and_pairs() {
+        let r = make(Config::default());
         assert_eq!(r.fills, 2, "{r:?}");
         // 7 shares at 39c, no maker fee, Up won: 7 * 0.61
         assert!((r.end_cash - r.start_cash - 7.0 * 0.61).abs() < 1e-9, "{r:?}");
         assert_cash_identity(&r); // maker fills
+    }
+
+    /// A fee change is a new schedule entry: each result names the one it used.
+    #[test]
+    fn each_result_charges_and_names_its_own_schedule() {
+        // Taker: 10 shares at 40c, so rate * 10 * 0.4 * 0.6. Maker: 7 shares
+        // at 39c, so rate * 7 * 0.39 * 0.61.
+        for (id, taker_fee, maker_fee) in [
+            ("polymarket-btc-updown-2026-12-30", 0.12, 0.0),
+            ("test-only-changed-fee", 0.24, 0.033306),
+        ] {
+            let cfg = Config { fee_schedule: id.into(), max_shares: 10.0, ..Config::default() };
+            for (r, fee, profit) in [(run(cfg.clone()), taker_fee, 10.0 - 4.0), (make(cfg), maker_fee, 7.0 * 0.61)] {
+                assert!((r.fees - fee).abs() < 1e-9, "{id}: {r:?}");
+                assert!((r.pnl - (profit - fee)).abs() < 1e-9, "{id}: {r:?}");
+                assert!(r.row().contains(&format!(" fees={id} fee_mismatch=0 ")), "{}", r.row());
+                assert_cash_identity(&r);
+            }
+        }
     }
 
     #[test]
@@ -1887,7 +1952,7 @@ mod tests {
         let (mut takers, mut makers, mut blocked, mut crossed) = (0, 0, 0.0, 0);
         for seed in 0..60u64 {
             let mut r = Rng(seed);
-            let cfg = Config { model: "point".into(), budget: 1e6, max_shares: 1e6, maker_fee_rate: 0.0,
+            let cfg = Config { model: "point".into(), budget: 1e6, max_shares: 1e6, maker_fee_rate: Some(0.0),
                                latency_ms: [0, 100, 2500][seed as usize % 3], ..Config::default() };
             let mut sim = Sim::new(cfg).unwrap();
             sim.strat = Box::new(Random(Rng(seed ^ 0xabcd)));
@@ -2015,7 +2080,7 @@ mod tests {
         for seed in 0..60u64 {
             let mut r = Rng(seed);
             let cfg = Config { model: "point".into(), budget: BUDGET, max_shares: 25.0,
-                               latency_ms: [0, 100, 2500][seed as usize % 3], maker_fee_rate: 0.02,
+                               latency_ms: [0, 100, 2500][seed as usize % 3], maker_fee_rate: Some(0.02),
                                ..Config::default() };
             let mut sim = Sim::new(cfg).unwrap();
             sim.strat = Box::new(Random(Rng(seed ^ 0xabcd)));
@@ -2138,7 +2203,7 @@ mod tests {
             let latency_ms = [0, 100, 2500, 7000][seed as usize % 4];
             let build = || {
                 let cfg = Config { model: "point".into(), budget: BUDGET, max_shares: 25.0, latency_ms,
-                                   maker_fee_rate: 0.0, ..Config::default() };
+                                   maker_fee_rate: Some(0.0), ..Config::default() };
                 let mut sim = Sim::new(cfg).unwrap();
                 sim.strat = Box::new(Random(Rng(seed ^ 0xabcd)));
                 sim

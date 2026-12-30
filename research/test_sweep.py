@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,12 +20,12 @@ import sweep
 HEADER = "config                     pnl $  fills  fees $  windows  traded   brier  market forecasts"
 TAIL = ("  excluded(missing_spot=0,stale_spot=0,missing_book=0) ignored_deltas=0 dropped_orders=0"
         " missing_reference=0 crossed_books=0 official={} estimated={} conflicting=0 unknown=0"
-        " unmatched=0 est_pnl={} open_cost=0.00")
+        " unmatched=0 est_pnl={} open_cost={}")
 
 
-def row(name, pnl, fills, traded, brier, market, est):
+def row(name, pnl, fills, traded, brier, market, est, open_cost="0.00"):
     return (f"{name:<22} {pnl:>9} {fills:>6} {0.10:>7.2f} {2:>8} {traded:>7} {brier:>7} {market:>7} {4:>9}"
-            + TAIL.format(traded, 2 - traded, est))
+            + TAIL.format(traded, 2 - traded, est, open_cost))
 
 
 class SweepTest(unittest.TestCase):
@@ -56,16 +57,21 @@ class SweepTest(unittest.TestCase):
     def test_shows_official_and_estimated_pnl_apart_and_accepts_dashes(self):
         table = "\n".join([
             "session x: 2 windows with results (1 official)", "", HEADER,
-            row("000tr", "+1.50", 3, 1, "0.2100", "0.2200", "-7.25"),
+            row("000tr", "+1.50", 3, 1, "0.2100", "0.2200", "-7.25", "12.50"),
             # Nothing official on the test half: no Brier score to print.
-            row("000te", "+0.00", 5, 0, "-", "-", "+9.75"),
+            row("000te", "+0.00", 5, 0, "-", "-", "+9.75", "345.67"),
         ])
         _, out, _, status = self.run_sweep(0, table)
         self.assertIsNone(status)
         lines = out.splitlines()
-        self.assertEqual(lines[0].split(), ["config", "train", "pnl", "est", "fills",
-                                            "test", "pnl", "est", "fills", "test", "traded"])
-        self.assertEqual(lines[1].split()[-7:], ["+1.50", "-7.25", "3", "+0.00", "+9.75", "5", "0"])
+        self.assertEqual(lines[0].split(), ["config", "train", "pnl", "est", "open_cost", "fills",
+                                            "test", "pnl", "est", "open_cost", "fills", "test", "traded"])
+        self.assertEqual(lines[1].split()[-9:],
+                         ["+1.50", "-7.25", "12.50", "3", "+0.00", "+9.75", "345.67", "5", "0"])
+        # Every number ends where its heading does.
+        ends = lambda line: [m.end() for m in re.finditer(r"\S+", line)]
+        headings = [ends(lines[0])[i] for i in (2, 3, 4, 5, 7, 8, 9, 10, 12)]
+        self.assertEqual(ends(lines[1])[-9:], headings)
         self.assertIn("model -, market -", out)
 
     def test_failed_backtest_shows_its_own_error(self):
