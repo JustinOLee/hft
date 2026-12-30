@@ -1,0 +1,54 @@
+# Offline checks only: no secrets, and nothing here contacts an exchange.
+# README.md lists the same commands for running them by hand.
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A newer commit on the same pull request or branch cancels the older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Cargo tests
+        run: cargo +1.100.1 test --locked
+
+  python:
+    # Ubuntu 24.04's own python3 is 3.12, so no setup action is needed.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require Python 3.12
+        run: python3 -c 'import sys; v = sys.version_info[:2]; sys.exit(0 if v == (3, 12) else "need Python 3.12, found %d.%d" % v)'
+      - name: Research tests
+        run: python3 -B -m unittest discover -s research -p 'test_*.py'
+
+  discovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fixture structure checks
+        run: sh discovery/scripts/check.sh
+      - name: Packet preparation tests
+        run: sh discovery/scripts/test-packet.sh

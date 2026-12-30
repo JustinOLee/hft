@@ -19,9 +19,11 @@
 //!     strategy.rs  look at it all, decide what to buy
 //!     paper.rs     fill orders against the real book, with fake money
 //!   config.rs    every lever, loaded from a JSON file (see lab/configs/)
+//!   assumptions.rs  named fee schedules and the one supported contract
 //!
 //! See docs/LAB.md for the plan and docs/STRATEGIES.md for the ideas.
 
+pub mod assumptions;
 pub mod config;
 pub mod feeds;
 pub mod merge;
@@ -36,7 +38,6 @@ mod source;
 mod audit;
 
 use crate::eventlog::now_nanos;
-use crate::queue::EventReader;
 use crate::Error;
 
 const USAGE: &str = "usage: hft lab record [--minutes N] [--feeds coinbase,kraken,polymarket] [DIR]\n       hft lab backtest [-v] [--allow-incomplete] DIR CONFIG.json...\n       hft lab export [--allow-incomplete] DIR CONFIG.json > out.csv\n       hft lab audit [--allow-incomplete] DIR CONFIG.json";
@@ -91,14 +92,21 @@ pub fn cli(args: &[String]) -> Result<(), Error> {
             let mut sim = sim::Sim::new(cfg)?;
             sim.export_to(Box::new(std::io::BufWriter::new(std::io::stdout())))?;
             let mut events = merge::MergedReader::open_dir(dir, allow_incomplete)?;
-            while let Some(ev) = events.next_event()? {
-                sim.update(&ev)?;
-            }
+            events.replay(std::slice::from_mut(&mut sim))?;
             let r = sim.finish()?;
             eprintln!("exported; {} windows with results", r.windows);
+            warn_fee_mismatch(r.fee_mismatch);
             Ok(())
         }
         _ => Err(USAGE.into()),
+    }
+}
+
+/// One warning however many configs ran; each row and audit has its count.
+fn warn_fee_mismatch(markets: u32) {
+    if markets > 0 {
+        eprintln!("warning: the recorded fee differs from the fee charged in up to {markets} market(s); \
+                   see fee_mismatch. The run's own rates were charged.");
     }
 }
 
@@ -117,24 +125,19 @@ fn resolved(path: &str) -> Result<config::Config, Error> {
 
 fn backtest(dir: &str, configs: &[&String], verbose: bool, allow_incomplete: bool) -> Result<(), Error> {
     let mut sims = Vec::new();
+    // Whether any maker result below is the hopeful one.
+    let mut first_in_line = false;
     for path in configs {
         let mut cfg = resolved(path)?;
         cfg.verbose |= verbose;
+        first_in_line |= cfg.strategy == "fair_value_maker" && cfg.maker_queue == "front";
         sims.push(sim::Sim::new(cfg)?);
     }
-    // Read (and parse) the session ONCE, handing each event to every
-    // config's simulator. Parsing is most of the work, so a sweep of 20
-    // configs costs little more than one. The sims share nothing, so each
-    // gets exactly the result it would get alone.
     let mut events = merge::MergedReader::open_dir(dir, allow_incomplete)?;
-    while let Some(ev) = events.next_event()? {
-        let msg = sim::parse_message(&ev)?;
-        for sim in &mut sims {
-            sim.update_parsed(&ev, msg.as_ref())?;
-        }
-    }
+    events.replay(&mut sims)?;
     let reports: Vec<sim::Report> = sims.into_iter().map(|s| s.finish()).collect::<Result<_, _>>()?;
 
+    warn_fee_mismatch(reports.iter().map(|r| r.fee_mismatch).max().unwrap_or(0));
     if let Some(ns) = events.cutoff_ns {
         println!("INCOMPLETE: replay stopped at {ns} ns");
     }
@@ -151,5 +154,8 @@ fn backtest(dir: &str, configs: &[&String], verbose: bool, allow_incomplete: boo
         }
     }
     println!("\nbrier: 0 = perfect, 0.25 = coin flip. 'brier' is our model, 'market' is the Up mid price.");
+    if first_in_line {
+        println!("maker results with maker_queue=front assume first place in line (hopeful); set maker_queue to \"back\" for the cautious case.");
+    }
     Ok(())
 }

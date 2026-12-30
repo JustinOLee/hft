@@ -80,6 +80,7 @@ reactor logs each action *before* carrying it out.
 | `lab/validate.rs` | Reject malformed messages before the simulator sees them | `message` |
 | `lab/audit.rs` | Print a manifest: file hashes, settings, coverage, exclusions | `run` |
 | `lab/sim.rs` | Simulator: spot, windows, simulated orders, scoring | `Sim::update_parsed`, `evaluate` |
+| `lab/assumptions.rs` | Named fee schedules, the one supported contract, comparing recorded fees with the run's | `Fees`, `check_contract` |
 | `lab/pmbook.rs`, `lab/paper.rs` | Polymarket book; cash, fills, fees, payouts | `PmBook`, `Paper::buy` |
 | `lab/model.rs`, `lab/vol.rs` | P(Up) and the volatility estimate | `prob_up_avg`, `Vol` |
 | `lab/strategy.rs`, `lab/config.rs` | Strategies; every setting and its default | `Strategy`, `Config` |
@@ -117,10 +118,17 @@ needs them. The lab's settings come from a separate config file.
 
 **In the lab**, each event is handled in this order:
 
-1. If a feed disconnected, discard its prices or books. Drop simulated orders if
-   the books were lost or the spot price is stale.
-2. Fill simulated orders whose delay has passed, using the book *before* this event.
-3. Apply the event to spot, book, market, or result. A crossed book is excluded
+1. Play out what happened before this event, in time order: simulated orders and
+   cancels arriving, markets closing, and the spot price going stale, each at its own
+   time and on the books that earlier events left.
+2. Check the replayable events at this timestamp for connection boundaries.
+   An order already on its way cannot arrive at the instant a required feed
+   disconnects, even if a heartbeat or another feed's update comes first.
+   Other arrivals see the pre-event book. A zero-latency decision takes
+   effect immediately after the event that prompted it.
+3. Apply each recorded event in merge order. A disconnect invalidates the
+   affected prices or books at its recorded position. A snapshot before a
+   disconnect cannot restore the book after it. A crossed book is excluded
    until its next snapshot, and orders in that market are dropped. A market's first
    official result pays out its shares at once.
 4. If `eval_ms` has passed, ask the strategy for `Intent`s. Skip and count the
@@ -130,8 +138,8 @@ needs them. The lab's settings come from a separate config file.
 At the end, `finish` classifies each market as official, estimated, conflicting, or
 unknown, and keeps their money apart ([rules](tickets/P-03a-outcomes.md#definitions)).
 
-Nothing happens between events, so in a quiet period a due order waits for the
-next one.
+The strategy is asked only when an event comes, so a quiet period delays decisions. It
+does not delay orders already sent ([P-05b](tickets/P-05b-arrivals.md)).
 
 ## Offline ways to run it
 
@@ -157,7 +165,7 @@ There is no offline mode for `hft lab record` itself: it connects to live venues
 | Quantity | Core | Lab |
 | --- | --- | --- |
 | Price | `i64`, 1 = $0.0001 | `f64` dollars; book keys `i64`, 1 = $0.001 |
-| Quantity | `i64`, 1 = 0.01 contract | `f64` shares |
+| Quantity | `i64`, 1 = 0.01 contract | `i64` hundredths for simulated fills and resting quantities, `f64` shares for holdings and reports |
 | Time | `u64` nanoseconds | Event time in ns; windows in Unix **seconds**; settings in ms |
 | Volatility | none | Typical log move per square-root second |
 
@@ -177,17 +185,18 @@ best YES ask = $1 − best NO bid.
 
 ## Known limits of the design
 
-- The core's threads communicate through a file. If the network thread stops,
-  the reader can wait forever (P-11).
+- The core's threads communicate through a file. If either thread fails, `live` stops
+  with an error. Orders already handed to the network thread may still be sent, and
+  nothing is canceled: check the exchange (L-01).
 - The core prints fills but keeps no positions, and does not see orders left
   open by an earlier run (L-01). It has no central risk limits (L-02).
 - The lab is built around five-minute BTC Up/Down markets (P-09, P-12).
-- Simulated orders do not use up recorded depth, and maker fills assume first
-  place in line (P-05).
-- Lab money is floating point, and recorded depth can be bought repeatedly (P-04, P-05).
+- Maker fills assume first place in line unless `maker_queue` is `back`, and neither case
+  is a limit on what would really happen ([P-05c](tickets/P-05c-queue-bounds.md)).
+- Lab money is floating point (P-04).
 - Binary WebSocket messages are logged as a length only.
-- In `net.rs` and `http.rs`, DNS, connecting, handshakes, requests, and writes have
-  no timeout. A silent server can hold a lab recorder thread, so a second Ctrl-C
-  or SIGTERM force-quits. SIGKILL and power loss still cut a recording off.
+- Blocking connections have time limits (`net.rs`), except DNS and the lab's WebSocket
+  upgrade and writes. A silent server can still hold a lab recorder thread there, so a
+  second Ctrl-C or SIGTERM force-quits. SIGKILL and power loss still cut a recording off.
 
 Ticket IDs refer to the [backlog](PLATFORM_BACKLOG.md).

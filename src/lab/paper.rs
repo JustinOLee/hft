@@ -2,19 +2,19 @@
 //!
 //! Orders fill against the RECORDED order book, as a taker: we buy from the
 //! cheapest sellers first, up to our limit price, and only as many shares as
-//! were really offered. When a window settles, each winning share pays $1.
+//! were really offered and that we have not already bought (see pmbook.rs).
+//! When a window settles, each winning share pays $1.
 //! `Sim` settles as soon as an official result arrives, and keeps the cash that
 //! unfilled orders may need out of reach of new ones.
 //!
 //! What this simple fill model gets wrong (to improve later, plan step 14):
-//!   - Our order doesn't change the book. In reality, after we buy the
-//!     shares at 52c, they're gone for everyone, including our next order.
-//!   - Resting (maker) orders aren't simulated at all yet. Those need a
-//!     guess at our place in line ("queue position").
+//!   - Our orders don't change anyone else's behaviour.
+//!   - Our real place in line is unknown. Resting (maker) orders assume we are
+//!     first or last, as `maker_queue` says (see sim.rs).
 
 use std::collections::BTreeMap;
 
-use crate::lab::pmbook::{to_price, PmBook};
+use crate::lab::pmbook::{to_cents, to_price, PmBook, Ticks};
 use crate::lab::strategy::Outcome;
 
 #[derive(Debug, Clone)]
@@ -26,6 +26,15 @@ pub struct Fill {
     pub shares: f64,
     pub avg_price: f64,
     pub fee: f64,
+}
+
+/// The result of walking the asks: hundredths bought, what they cost, and how
+/// many came from each price.
+struct Walk {
+    got: i64,
+    spent: f64,
+    fees: f64,
+    takes: Vec<(Ticks, i64)>,
 }
 
 #[derive(Default, Debug, Clone)]
@@ -44,11 +53,14 @@ pub struct Paper {
     settled: BTreeMap<(u64, Outcome), f64>,
     pub fills: Vec<Fill>,
     pub fees: f64,
+    /// Hundredths of a share that taker orders missed only because we had
+    /// already bought them.
+    depth_blocked: i64,
 }
 
 impl Paper {
     pub fn new(budget: f64, fee_rate: f64) -> Paper {
-        Paper { cash: budget, fee_rate, holdings: BTreeMap::new(), settled: BTreeMap::new(), fills: Vec::new(), fees: 0.0 }
+        Paper { cash: budget, fee_rate, holdings: BTreeMap::new(), settled: BTreeMap::new(), fills: Vec::new(), fees: 0.0, depth_blocked: 0 }
     }
 
     /// Shares bought in this market, settled or not.
@@ -61,31 +73,54 @@ impl Paper {
         self.fee_rate * shares * price * (1.0 - price)
     }
 
-    /// Buy up to `shares` at up to `limit`, walking the asks from the
-    /// cheapest. Stops when out of shares, out of cash, or past the limit.
-    pub fn buy(&mut self, ts: u64, window: u64, outcome: Outcome, book: &PmBook, shares: f64, limit: f64) -> Option<Fill> {
-        let mut want = shares;
-        let (mut got, mut spent, mut fees) = (0.0, 0.0, 0.0);
-        for (&t, &size) in &book.asks {
+    /// Shares taker orders missed only because we had already bought them.
+    pub fn depth_blocked(&self) -> f64 {
+        self.depth_blocked as f64 / 100.0
+    }
+
+    /// What an order would get from `levels` (price, hundredths of a share),
+    /// cheapest first: stops when out of shares, out of cash, or past the limit.
+    fn walk(&self, levels: impl Iterator<Item = (Ticks, i64)>, shares: f64, limit: f64) -> Walk {
+        let mut want = to_cents(shares);
+        let (mut got, mut spent, mut fees) = (0, 0.0, 0.0);
+        let mut takes = Vec::new();
+        for (t, size) in levels {
             let price = to_price(t);
-            if price > limit + 1e-9 || want <= 0.0 {
+            if price > limit + 1e-9 || want <= 0 {
                 break;
             }
             let per_share = price + self.fee(1.0, price);
             let affordable = ((self.cash - spent - fees) / per_share).max(0.0);
-            // Whole cents of shares only, so tiny float leftovers don't count.
-            let n = (want.min(size).min(affordable) * 100.0).floor() / 100.0;
-            if n <= 0.0 {
+            // No float allowance for cash: rounding up could overdraw.
+            let n = want.min(size).min((affordable * 100.0).floor() as i64);
+            if n <= 0 {
                 break;
             }
+            let shares = n as f64 / 100.0;
             got += n;
-            spent += n * price;
-            fees += self.fee(n, price);
+            spent += shares * price;
+            fees += self.fee(shares, price);
             want -= n;
+            takes.push((t, n));
         }
-        if got <= 0.0 {
+        Walk { got, spent, fees, takes }
+    }
+
+    /// Buy up to `shares` at up to `limit`, walking the asks we have not
+    /// already bought from the cheapest, and use up what we buy.
+    pub fn buy(&mut self, ts: u64, window: u64, outcome: Outcome, book: &mut PmBook, shares: f64, limit: f64) -> Option<Fill> {
+        // The same order, with the same cash, against the book as recorded.
+        // The difference is what our earlier purchases cost this one.
+        let recorded = self.walk(book.asks.iter().map(|(&t, &s)| (t, to_cents(s))).filter(|l| l.1 > 0), shares, limit);
+        let Walk { got, spent, fees, takes } = self.walk(book.available_asks(), shares, limit);
+        self.depth_blocked += (recorded.got - got).max(0);
+        if got <= 0 {
             return None;
         }
+        for (t, n) in takes {
+            book.take(t, n);
+        }
+        let got = got as f64 / 100.0;
         self.cash -= spent + fees;
         self.fees += fees;
         let h = self.holdings.entry((window, outcome)).or_default();
@@ -96,14 +131,17 @@ impl Paper {
         Some(fill)
     }
 
-    /// A resting (maker) order got `shares` filled at exactly `price`.
-    /// Makers pay `maker_fee_rate` (0 on Polymarket). Limited by cash.
-    pub fn fill_maker(&mut self, ts: u64, window: u64, outcome: Outcome, price: f64, shares: f64, maker_fee_rate: f64) -> Option<Fill> {
+    /// A resting (maker) order got `cents` hundredths of a share filled at
+    /// exactly `price`. Makers pay `maker_fee_rate` (0 on Polymarket).
+    /// Limited by cash, so the fill may be smaller than asked.
+    pub fn fill_maker(&mut self, ts: u64, window: u64, outcome: Outcome, price: f64, cents: i64, maker_fee_rate: f64) -> Option<Fill> {
         let per_share = price + maker_fee_rate * price * (1.0 - price);
-        let n = ((shares.min(self.cash / per_share)) * 100.0).floor() / 100.0;
-        if n <= 0.0 {
+        // No float allowance for cash: rounding up could overdraw.
+        let n = cents.min((self.cash / per_share * 100.0).floor() as i64);
+        if n <= 0 {
             return None;
         }
+        let n = n as f64 / 100.0;
         let fee = maker_fee_rate * n * price * (1.0 - price);
         self.cash -= n * price + fee;
         self.fees += fee;
@@ -160,7 +198,7 @@ mod tests {
     #[test]
     fn walks_the_book_up_to_the_limit() {
         let mut p = Paper::new(100.0, 0.0);
-        let f = p.buy(1, 0, Outcome::Up, &book(), 20.0, 0.60).unwrap();
+        let f = p.buy(1, 0, Outcome::Up, &mut book(), 20.0, 0.60).unwrap();
         assert_eq!(f.shares, 15.0); // 5 @ 0.50 + 10 @ 0.55; 0.70 is over the limit
         assert!((f.avg_price - (2.5 + 5.5) / 15.0).abs() < 1e-9);
         assert!((p.cash - 92.0).abs() < 1e-9);
@@ -169,7 +207,7 @@ mod tests {
     #[test]
     fn cash_limits_size_and_settlement_pays() {
         let mut p = Paper::new(2.0, 0.0);
-        let f = p.buy(1, 0, Outcome::Up, &book(), 100.0, 0.99).unwrap();
+        let f = p.buy(1, 0, Outcome::Up, &mut book(), 100.0, 0.99).unwrap();
         assert_eq!(f.shares, 4.0); // $2 buys 4 shares at 50c
         let (paid, cost) = p.settle(0, true);
         assert!((paid - cost - 2.0).abs() < 1e-9 && (p.cash - 4.0).abs() < 1e-9);
@@ -178,10 +216,30 @@ mod tests {
     #[test]
     fn fees_follow_price_times_one_minus_price() {
         let mut p = Paper::new(100.0, 0.07);
-        let f = p.buy(1, 0, Outcome::Up, &book(), 5.0, 0.50).unwrap();
+        let f = p.buy(1, 0, Outcome::Up, &mut book(), 5.0, 0.50).unwrap();
         assert!((f.fee - 0.07 * 5.0 * 0.25).abs() < 1e-9);
         let (paid, cost) = p.settle(0, false);
         assert!(paid == 0.0 && (cost - 2.5 - f.fee).abs() < 1e-9); // lost it all
         assert_eq!(p.held(0, Outcome::Up), 5.0);
+    }
+
+    #[test]
+    fn counts_only_what_earlier_purchases_cost() {
+        let mut b = book();
+        let mut p = Paper::new(100.0, 0.0);
+        p.buy(1, 0, Outcome::Up, &mut b, 5.0, 0.50).unwrap();
+        // Wants 8 within 55c: gets them at 55c, so nothing was missed.
+        assert_eq!(p.buy(2, 0, Outcome::Up, &mut b, 8.0, 0.55).unwrap().avg_price, 0.55);
+        assert_eq!(p.depth_blocked(), 0.0);
+        // 2 are left at 55c. Recorded depth within the limit would have given 12.
+        assert_eq!(p.buy(3, 0, Outcome::Up, &mut b, 12.0, 0.55).unwrap().shares, 2.0);
+        assert_eq!(p.depth_blocked(), 10.0);
+        // Out of cash: $1 buys 2 shares at 50c whether or not we took any, so
+        // the rest were not missed because of depth.
+        let (mut b, mut p) = (book(), Paper::new(100.0, 0.0));
+        b.take(500, 300);
+        p.cash = 1.0;
+        let f = p.buy(1, 0, Outcome::Up, &mut b, 5.0, 0.50).unwrap();
+        assert_eq!((f.shares, p.depth_blocked()), (2.0, 0.0));
     }
 }

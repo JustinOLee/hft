@@ -42,7 +42,8 @@ projection to the other side of the strike.
   calculation can still leak future data into a forecast.
 - Matching cents does not reveal every rule. Flag results that change with rounding
   or tie handling.
-- Fees need the same care: they are assumptions with a venue and a date.
+- Fees need the same care: they are assumptions with a venue and a date. Since P-03b
+  each lab result names its fee schedule.
 
 ## Revisit when
 

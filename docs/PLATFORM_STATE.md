@@ -14,7 +14,9 @@ work, and [ARCHITECTURE.md](ARCHITECTURE.md) explains the code.
 
 **Trustworthy replay:** the same recording gives the same result, with gaps and
 assumptions visible. Input checks, separate result types, and the paper ledger are
-in place. Next: realistic fills (P-05) and the rest of P-03.
+in place. Replay accounts for consumed depth, order arrivals, maker queue
+scenarios and named fees. See the [PR #10 review](tickets/PR-10-review.md)
+for the timing and quantity regressions covered.
 KL-01 recommends shelving the tested taker rule under its fee assumption.
 
 No trading strategy has shown an edge after fees. That is a valid result, not a
@@ -38,19 +40,17 @@ defect to fix ([research journal](RESEARCH.md)).
 | Live paper trading | Not built | P-10 |
 | Kalshi settlement index (BRTI) | Readable with `hft get` | [E-01a results](../experiments/kalshi-binary-feed/E-01a-results.md): 7 of 7 settlements matched to the cent |
 | Discovery research packets | Works offline | `discovery/scripts/test-packet.sh` |
-| Automated checks on GitHub (CI) | Not built | P-07 |
+| Automated checks on GitHub (CI) | Works; runs on every pull request | [First run](https://github.com/JustinOLee/hft/actions/runs/52695741258), 2026-12-30 |
 
-On 2026-12-30, 102 Rust tests and 24 Python tests passed on ARM64 Linux. All are
-offline and use synthetic data.
+On 2026-12-30, 184 Rust tests and 57 Python tests passed locally on ARM64 Linux.
+The offline suites use synthetic data. GitHub checks x86-64 on each pull request.
 
 ## Known correctness issues
 
 | Issue | Consequence | Fix |
 | --- | --- | --- |
-| Recorded depth can be bought repeatedly | Paper fills can look too good | P-05, open |
 | Resting simulated orders are dropped during data gaps and crossed books | Real orders could still fill at bad prices, so maker results can look too good. Check `dropped_orders` and `crossed_books` | P-05, open |
-| Fee rates are global defaults with no venue or date | Profit can use the wrong fee | P-03, open |
-| `research/sweep.py` does not show `open_cost` | A setting with much unsettled money can look flat | P-08, open |
+| The Kalshi fee (0.07) was never verified | After-fee Kalshi results, KL-01 included, depend on it | P-03, open |
 
 ## What has been checked, and how far
 

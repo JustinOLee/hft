@@ -28,7 +28,7 @@ use serde_json::Value;
 
 use crate::event::Event;
 use crate::eventlog::EventLog;
-use crate::tail::Tailer;
+use crate::tail::{Tailer, WriterEnded};
 use crate::Error;
 
 /// Something events can be written to.
@@ -40,7 +40,7 @@ pub trait EventWriter: Send {
 /// Something events can be read from, in order.
 pub trait EventReader {
     /// The next event; `None` when there will never be more (end of a
-    /// replayed file).
+    /// replayed file, or the live writer has ended).
     fn next_event(&mut self) -> Result<Option<Event>, Error>;
 }
 
@@ -50,14 +50,25 @@ impl EventWriter for EventLog {
     }
 }
 
-/// Reads events from a log file, optionally following it as it grows.
+/// Reads events from a log file: a finished one, or one still being written.
 pub struct FileReader {
     tailer: Tailer,
 }
 
 impl FileReader {
-    pub fn open(path: &str, follow: bool) -> Result<FileReader, Error> {
-        Ok(FileReader { tailer: Tailer::open(path, follow)? })
+    /// Read a finished file to its end.
+    pub fn open(path: &str) -> Result<FileReader, Error> {
+        Ok(FileReader { tailer: Tailer::open(path, None)? })
+    }
+
+    /// Follow a growing file until its writer has ended.
+    pub fn follow(path: &str, writer_ended: WriterEnded) -> Result<FileReader, Error> {
+        Ok(FileReader { tailer: Tailer::open(path, Some(writer_ended))? })
+    }
+
+    /// Bytes of an incomplete last line. They are never parsed.
+    pub fn unfinished(&self) -> usize {
+        self.tailer.unfinished()
     }
 }
 

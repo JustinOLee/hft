@@ -43,7 +43,7 @@ or report engine. It does not mean supporting every asset class or venue upfront
 | Lab recording | Coinbase and Kraken spot tickers, Polymarket BTC five-minute market discovery/books, outcome polling, gzip logs, connection watchdog | Fixed market family; rollover reconnects cause gaps; liveness is not price freshness |
 | Lab replay | Stable merge of per-feed logs; multiple configurations share a parse pass | Strict time and sequence checks, opt-in recovery for cut-off tails, legacy completeness unverified |
 | Models and decisions | Point/average probability models, EWMA volatility, selectable spot source, `none`, `always_up`, fair-value taker/maker | Binary BTC assumptions embedded in simulator and strategy view |
-| Paper execution | Delayed taker orders walking asks, cash limits, approximate maker fills/cancels, fees, settlement | Buy-only intents, reusable recorded depth, simplified priority, floating-point money |
+| Paper execution | Delayed taker orders walking asks, cash limits, approximate maker fills/cancels, fees, settlement | Buy-only intents, simplified priority, floating-point money |
 | Evaluation | P&L/fee/fill summary, Brier scores, per-evaluation CSV, Python history analysis and train/test sweeps | Fee and contract versions are not recorded; no complete durable run artifact |
 | Tests | 39 Rust tests pass with `cargo test --locked` on review date | The live pilot covers selected market-data endpoints only |
 
@@ -142,8 +142,9 @@ export sink fails the run; malformed input produces visible counts and status.
 Dependencies: none.
 
 ### P-03 — Explicit contract, fee, and outcome assumptions (M)
-P-03a [separate official and estimated results](tickets/P-03a-outcomes.md) done 2026-12-30. Contract and
-fee versions remain.
+P-03a [separate official and estimated results](tickets/P-03a-outcomes.md) and P-03b
+[named fee and contract assumptions](tickets/P-03b-assumptions.md) done 2026-12-30.
+Open: fee rounding, a verified Kalshi fee, and seeing the venue's fee fields in a live reply.
 
 Evidence: `avg60` is described as the actual rule based on proxy matching; fee
 rates are global defaults; `Window::result` fell back to a proxy outcome (fixed).
@@ -180,9 +181,14 @@ Dependencies: P-02, P-03.
 
 ### P-05 — Honest simulated execution and scheduling (L)
 
-Evidence: taker fills reuse unchanged recorded depth. Maker fills assume favorable
-priority from price improvement and infer trades from public messages. Due orders
-execute at the next input event, which can change behavior across gaps/boundaries.
+P-05a [paper orders use up depth](tickets/P-05a-used-depth.md), P-05b
+[orders arrive at their own time](tickets/P-05b-arrivals.md) and P-05c
+[hopeful and cautious resting orders](tickets/P-05c-queue-bounds.md) done 2026-12-30.
+Open: resting orders are dropped in data gaps, and a trade fill can lose a hundredth of
+a share to rounding (a sale of 0.29 fills 0.28).
+
+Evidence (before P-05a to P-05c): maker fills assume favorable priority from price
+improvement and infer trades from public messages.
 
 Work: define the simulation timeline and equal-time ordering; schedule arrivals
 and cancels explicitly. Track consumed hypothetical liquidity with a documented
@@ -216,6 +222,7 @@ Dependencies: P-02; connect P-01/P-03 diagnostics as they land.
 
 ### P-07 — Offline demonstration and repeatable development checks (M)
 [P-07a synthetic lab demo](tickets/P-07a-demo.md) available offline.
+[P-07b](tickets/P-07b-ci.md) runs the offline tests on every pull request.
 
 Work: add a small redistributable/synthetic event recording with known expected
 behavior, a root README, documented Rust/Python setup, and CI for offline tests.
@@ -271,11 +278,11 @@ Dependencies: P-01–P-09 and P-11.
 
 ### P-11 — Process lifecycle and recorder supervision (M)
 P-11a [clean stop on SIGTERM and SIGHUP](tickets/P-11a-shutdown-signals.md) done 2026-12-30 for the lab
-recorder. The core and network timeouts remain.
+recorder. P-11b [the core stops on failure, and connections have time limits](tickets/P-11b-core-exit.md)
+done 2026-12-30. Remaining: Ctrl-C for the core, deadlines inside the reactor, the lab's
+WebSocket upgrade, bounded queues, and session health results.
 
-Evidence: the core spawns the reactor without joining it; a stopped writer can
-leave the reader following forever. Shutdown uses a fixed sleep. Recorder errors
-retry but do not produce a full session health/completion result.
+Evidence: recorder errors retry but do not produce a full session health/completion result.
 
 Work: propagate worker failure, bound queues and waits, implement cooperative
 shutdown/flush/join, and report completion versus degraded/incomplete sessions.

@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use crate::eventlog::EventLog;
-use crate::net::{self, Header, TlsStream};
+use crate::net::{self, Header, Limits, Timed, TlsStream};
 use crate::Error;
 
 pub struct Response {
@@ -139,6 +139,15 @@ pub fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
+/// Send one request and read its response. Errors say which step failed.
+fn exchange<S: Read + Write>(stream: &mut S, request: &[u8], buf: &mut Vec<u8>) -> Result<Response, Error> {
+    stream
+        .write_all(request)
+        .and_then(|()| stream.flush())
+        .map_err(|e| format!("sending the HTTP request: {e}"))?;
+    read_response(stream, buf).map_err(|e| format!("reading the HTTP response: {e}").into())
+}
+
 /// One keep-alive HTTPS connection to one host.
 pub struct Client {
     host: String,
@@ -146,6 +155,7 @@ pub struct Client {
     tls: Option<TlsStream>,
     buf: Vec<u8>,
     last_used: Option<Instant>,
+    limits: Limits,
 }
 
 /// Servers close idle keep-alive connections, and a blocking client only
@@ -155,11 +165,15 @@ const MAX_IDLE: Duration = Duration::from_secs(15);
 
 impl Client {
     pub fn new(host: &str, conn: u64) -> Client {
-        Client { host: host.into(), conn, tls: None, buf: Vec::new(), last_used: None }
+        Client { host: host.into(), conn, tls: None, buf: Vec::new(), last_used: None, limits: net::LIMITS }
     }
 
     /// Send one request and wait for its response, logging both.
     /// `path` may include a query string ("?a=b").
+    ///
+    /// A failed request, including one that timed out, is never sent again:
+    /// the server may have acted on it. Its connection is closed, because a
+    /// late response could be taken for the answer to the next request.
     pub fn request(
         &mut self,
         log: &mut EventLog,
@@ -189,12 +203,10 @@ impl Client {
         };
         log.write(self.conn, "http_request", json!(build(true)))?; // log BEFORE sending
 
-        let result = (|| {
-            let tls = self.tls.as_mut().expect("connected above");
-            tls.write_all(build(false).as_bytes())?;
-            tls.flush()?;
-            read_response(tls, &mut self.buf)
-        })();
+        let tls = self.tls.as_mut().expect("connected above");
+        let mut sock = Timed::new(&mut tls.sock, self.limits.idle, self.limits.exchange);
+        let mut stream = rustls::Stream::new(&mut tls.conn, &mut sock);
+        let result = exchange(&mut stream, build(false).as_bytes(), &mut self.buf);
 
         match result {
             Ok(resp) => {
@@ -226,6 +238,7 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::tests::{ms, silent, tls_pair, trickle as trickle_forever, TempLog, FAR_LIMITS};
 
     /// A fake connection that hands out at most 3 bytes per read, like a
     /// very slow network. Good code must not care.
@@ -302,5 +315,81 @@ mod tests {
         let mut r = trickle("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort");
         let mut buf = Vec::new();
         assert!(read_response(&mut r, &mut buf).is_err());
+    }
+
+    /// The error from one exchange with a loopback server, without TLS.
+    fn exchange_error(serve: impl FnOnce(std::net::TcpStream) + Send + 'static, request: &[u8], idle: u64, total: u64) -> String {
+        let (addr, thread) = net::tests::server(serve);
+        let mut sock = std::net::TcpStream::connect(addr).unwrap();
+        let started = Instant::now();
+        let result = exchange(&mut Timed::new(&mut sock, ms(idle), ms(total)), request, &mut Vec::new());
+        assert!(started.elapsed() >= ms(idle.min(total)));
+        drop(sock);
+        thread.join().unwrap();
+        result.err().expect("no complete response was sent").to_string()
+    }
+
+    #[test]
+    fn a_silent_server_times_out_the_response() {
+        let error = exchange_error(silent, b"GET / HTTP/1.1\r\n\r\n", 150, 60_000);
+        assert!(error.contains("reading the HTTP response") && error.contains("no progress"), "{error}");
+    }
+
+    #[test]
+    fn a_trickling_server_times_out_the_whole_exchange() {
+        let start = b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n";
+        let error = exchange_error(trickle_forever(start), b"GET / HTTP/1.1\r\n\r\n", 60_000, 300);
+        assert!(error.contains("reading the HTTP response") && error.contains("not finished"), "{error}");
+    }
+
+    #[test]
+    fn a_server_that_never_reads_times_out_the_request() {
+        // Far more than the socket buffers on both sides can hold.
+        let request = vec![b'x'; 64 << 20];
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        let serve = move |sock: std::net::TcpStream| {
+            let _ = wait.recv_timeout(Duration::from_secs(60));
+            drop(sock);
+        };
+        let (addr, thread) = net::tests::server(serve);
+        let mut sock = std::net::TcpStream::connect(addr).unwrap();
+        let result = exchange(&mut Timed::new(&mut sock, ms(150), ms(60_000)), &request, &mut Vec::new());
+        drop(done);
+        thread.join().unwrap();
+        let error = result.err().unwrap().to_string();
+        assert!(error.contains("sending the HTTP request") && error.contains("no progress"), "{error}");
+    }
+
+    /// The whole client over TLS: two good requests share a connection, then
+    /// one gets no answer. It must not be sent again, nor its connection kept.
+    #[test]
+    fn a_timed_out_request_is_sent_once_and_its_connection_dropped() {
+        let (mut log, file) = TempLog::new("client");
+        let (tls, thread) = tls_pair(&mut log, |mut tls| {
+            let (mut seen, mut buf) = (Vec::new(), [0; 4096]);
+            while let Ok(n @ 1..) = tls.read(&mut buf) {
+                seen.extend_from_slice(&buf[..n]);
+                if seen.ends_with(b"\r\n\r\n") && !seen.windows(5).any(|w| w == b"/late") {
+                    tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").unwrap();
+                }
+            }
+            String::from_utf8(seen).unwrap()
+        });
+        let mut client = Client::new("localhost", 2);
+        client.limits = FAR_LIMITS;
+        client.tls = Some(tls);
+        for _ in 0..2 {
+            assert_eq!(client.request(&mut log, "GET", "/ok", &[], None).unwrap().body_text(), "{}");
+        }
+        client.limits.idle = ms(150);
+        let error = client.request(&mut log, "GET", "/late", &[], None).err().unwrap().to_string();
+        assert!(error.contains("reading the HTTP response") && error.contains("no progress"), "{error}");
+        assert!(client.tls.is_none());
+        let seen = thread.join().unwrap(); // ends because the client hung up
+        assert_eq!(seen.matches("GET /ok ").count(), 2);
+        assert_eq!(seen.matches("GET /late ").count(), 1);
+        let kinds = file.kinds();
+        assert_eq!(kinds.iter().filter(|k| *k == "http_request").count(), 3);
+        assert_eq!(kinds.last().unwrap(), "tcp_close");
     }
 }

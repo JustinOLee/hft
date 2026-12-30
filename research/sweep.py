@@ -5,8 +5,14 @@ session's windows) and a TEST copy (second half), runs them all in ONE
 backtest pass, and prints them side by side. Pick settings by the train
 column; believe only the test column.
 
+Maker settings run twice, "queue=front" (first in line, hopeful) and
+"queue=back" (last, cautious). Back fills each order later or less, but its total
+profit can be higher, so the two totals are not a range the truth lies in.
+
 P&L columns count official results only. "est" is the separate P&L of markets
 settled by the lab's own price estimate; don't add the two together.
+"open_cost" is money paid for shares whose result is unknown or disputed. It is
+in neither P&L, so a flat row with a large open_cost has not been judged.
 
     uv run python research/sweep.py data/s2 [--grid taker|maker|source|all] [--allow-incomplete]
 """
@@ -53,7 +59,10 @@ def grids(which):
             for src in ("coinbase", "kraken", "mean"):
                 for model in ("avg60", "point"):
                     g.append({"strategy": strat, "edge": edge, "spot_source": src, "model": model})
-    return g
+    # Every maker setting is run first and last in line: hopeful and cautious.
+    return [dict(c, **q) for c in g
+            for q in ([{"maker_queue": "front"}, {"maker_queue": "back"}]
+                      if c["strategy"] == "fair_value_maker" else [{}])]
 
 
 def label(c):
@@ -61,7 +70,7 @@ def label(c):
     parts = [short.get(c["strategy"], c["strategy"])]
     for k, v in c.items():
         if k != "strategy":
-            parts.append(f"{k.replace('_ms','').replace('spot_source','src')}={v}")
+            parts.append(f"{k.replace('_ms','').replace('spot_source','src').replace('maker_queue','queue')}={v}")
     return " ".join(parts)
 
 
@@ -111,14 +120,15 @@ def main():
             # brier and market stay text: "-" means nothing was scored.
             rows[parts[0]] = dict(pnl=float(parts[1]), fills=int(parts[2]), fees=float(parts[3]),
                                   traded=int(parts[5]), brier=parts[6], market=parts[7],
-                                  est=float(named["est_pnl"]))
-    print(f"{'config':<52} {'train pnl':>10} {'est':>8} {'fills':>6} "
-          f"{'test pnl':>10} {'est':>8} {'fills':>6} {'test traded':>11}")
+                                  est=float(named["est_pnl"]), open_cost=float(named["open_cost"]))
+    print(f"{'config':<52} {'train pnl':>10} {'est':>8} {'open_cost':>9} {'fills':>6} "
+          f"{'test pnl':>10} {'est':>8} {'open_cost':>9} {'fills':>6} {'test traded':>11}")
     for i, n in enumerate(names):
         tr, te = rows.get(f"{i:03d}tr"), rows.get(f"{i:03d}te")
         if tr and te:
-            print(f"{n:<52} {tr['pnl']:>+10.2f} {tr['est']:>+8.2f} {tr['fills']:>6} "
-                  f"{te['pnl']:>+10.2f} {te['est']:>+8.2f} {te['fills']:>6} {te['traded']:>11}")
+            print(f"{n:<52} {tr['pnl']:>+10.2f} {tr['est']:>+8.2f} {tr['open_cost']:>9.2f} {tr['fills']:>6} "
+                  f"{te['pnl']:>+10.2f} {te['est']:>+8.2f} {te['open_cost']:>9.2f} {te['fills']:>6} "
+                  f"{te['traded']:>11}")
     any_row = next(iter(rows.values()), None)
     if any_row:
         print(f"\nforecast Brier on the test half: model {rows[f'{0:03d}te']['brier']}, market {rows[f'{0:03d}te']['market']}")

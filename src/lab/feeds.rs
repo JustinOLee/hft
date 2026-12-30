@@ -58,9 +58,9 @@ pub const ALL_FEEDS: &[&str] = &["coinbase", "kraken", "polymarket"];
 // is safe to do inside a signal handler.
 //
 // An in-flight blocking call must return before its worker can see the flag.
-// WebSocket reads time out after 1 s, but DNS, TCP connect, TLS and WebSocket
-// handshakes, HTTP requests and socket writes have no timeout of ours, so a
-// silent server can hold a worker indefinitely. A second Ctrl-C, or a second
+// WebSocket reads time out after 1 s, and connecting, TLS handshakes and HTTP
+// requests have limits of 10 to 30 s (net.rs). DNS, the WebSocket upgrade and
+// WebSocket writes have none, so a silent server can still hold a worker. A second Ctrl-C, or a second
 // SIGTERM, therefore kills the process (SA_RESETHAND), leaving any unfinished
 // log without its feed_end and gzip trailer. SIGHUP never does: closing one
 // terminal can deliver it twice, from the kernel and from the shell.
@@ -465,27 +465,7 @@ impl Polymarket {
         if resp.status != 200 {
             return Ok(None);
         }
-        let v: Value = serde_json::from_slice(&resp.body)?;
-        let Some(m) = v.get(0).and_then(|e| e["markets"].get(0)) else { return Ok(None) };
-        // These two fields are JSON arrays packed inside strings.
-        let tokens: Vec<String> = serde_json::from_str(m["clobTokenIds"].as_str().unwrap_or("[]"))?;
-        let outcomes: Vec<String> = serde_json::from_str(m["outcomes"].as_str().unwrap_or("[]"))?;
-        let prices: Vec<String> = serde_json::from_str(m["outcomePrices"].as_str().unwrap_or("[]"))?;
-        let find = |name: &str| outcomes.iter().position(|o| o == name).and_then(|i| tokens.get(i));
-        let (Some(up), Some(down)) = (find("Up"), find("Down")) else {
-            return Err(format!("{slug}: unexpected outcomes {outcomes:?}").into());
-        };
-        let up_i = outcomes.iter().position(|o| o == "Up").unwrap_or(0);
-        Ok(Some(json!({
-            "slug": slug,
-            "start": start,
-            "end": start + WINDOW_S,
-            "question": m["question"],
-            "up_token": up,
-            "down_token": down,
-            "closed": m["closed"].as_bool().unwrap_or(false),
-            "up_price": prices.get(up_i),
-        })))
+        market_record(&resp.body, start)
     }
 
     /// Write a "resolution" event for every finished window we know about
@@ -545,6 +525,41 @@ impl Polymarket {
     }
 }
 
+/// The "market" event's data, from the venue's reply to the lookup of `start`.
+/// None if the reply lists no market.
+fn market_record(reply: &[u8], start: u64) -> Result<Option<Value>, Error> {
+    let slug = format!("btc-updown-5m-{start}");
+    let v: Value = serde_json::from_slice(reply)?;
+    let Some(m) = v.get(0).and_then(|e| e["markets"].get(0)) else { return Ok(None) };
+    // These two fields are JSON arrays packed inside strings.
+    let tokens: Vec<String> = serde_json::from_str(m["clobTokenIds"].as_str().unwrap_or("[]"))?;
+    let outcomes: Vec<String> = serde_json::from_str(m["outcomes"].as_str().unwrap_or("[]"))?;
+    let prices: Vec<String> = serde_json::from_str(m["outcomePrices"].as_str().unwrap_or("[]"))?;
+    let find = |name: &str| outcomes.iter().position(|o| o == name).and_then(|i| tokens.get(i));
+    let (Some(up), Some(down)) = (find("Up"), find("Down")) else {
+        return Err(format!("{slug}: unexpected outcomes {outcomes:?}").into());
+    };
+    let up_i = outcomes.iter().position(|o| o == "Up").unwrap_or(0);
+    let mut record = json!({
+        "slug": slug,
+        "start": start,
+        "end": start + WINDOW_S,
+        "question": m["question"],
+        "up_token": up,
+        "down_token": down,
+        "closed": m["closed"].as_bool().unwrap_or(false),
+        "up_price": prices.get(up_i),
+    });
+    // What the venue says it charges, copied as it came: a replay compares it
+    // with the fee the run charges (assumptions.rs). Absent stays absent.
+    for (ours, theirs) in [("fees_enabled", "feesEnabled"), ("fee_schedule", "feeSchedule")] {
+        if let Some(value) = m.get(theirs).filter(|v| !v.is_null()) {
+            record[ours] = value.clone();
+        }
+    }
+    Ok(Some(record))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -561,6 +576,54 @@ mod tests {
             assert!(record(dir.to_str().unwrap(), Some(minutes), &feeds).is_err());
             assert!(!dir.exists());
         }
+    }
+
+    /// A made-up reply to the market lookup, with `extra` fields on the market.
+    fn reply(extra: Value) -> Vec<u8> {
+        let mut market = json!({
+            "question": "Bitcoin Up or Down?", "closed": false, "clobTokenIds": "[\"11\",\"22\"]",
+            "outcomes": "[\"Up\",\"Down\"]", "outcomePrices": "[\"0.5\",\"0.5\"]",
+        });
+        market.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        json!([{ "markets": [market] }]).to_string().into_bytes()
+    }
+
+    #[test]
+    fn the_market_record_keeps_what_the_reply_says_about_fees() {
+        let plain = json!({
+            "slug": "btc-updown-5m-1200", "start": 1200, "end": 1500, "question": "Bitcoin Up or Down?",
+            "up_token": "11", "down_token": "22", "closed": false, "up_price": "0.5",
+        });
+        let schedule = json!({"rate": 0.05, "exponent": 1, "takerOnly": true, "rebateRate": 0.2, "new": [null]});
+        for (extra, added) in [
+            (json!({"feesEnabled": true, "feeSchedule": schedule}),
+             json!({"fees_enabled": true, "fee_schedule": schedule})),
+            // Unreadable values are copied too: judging them is the replay's job.
+            (json!({"feesEnabled": "yes", "feeSchedule": "none"}),
+             json!({"fees_enabled": "yes", "fee_schedule": "none"})),
+            (json!({"feesEnabled": false}), json!({"fees_enabled": false})),
+            (json!({"feeSchedule": null}), json!({})),
+            (json!({}), json!({})),
+        ] {
+            let record = market_record(&reply(extra), 1200).unwrap().unwrap();
+            let mut want = plain.clone();
+            want.as_object_mut().unwrap().extend(added.as_object().unwrap().clone());
+            assert_eq!(record, want);
+
+            // Through a feed file and back with the recording's reader.
+            let path = std::env::temp_dir().join(format!("hft-market-{}.log.gz", std::process::id()));
+            let path = path.to_str().unwrap();
+            let mut log = EventLog::create_lab(path).unwrap();
+            log.write(POLY_REST_CONN, "market", record).unwrap();
+            log.finish_lab().unwrap();
+            let mut source = crate::lab::source::Source::open(path).unwrap();
+            let event = source.next().unwrap().unwrap();
+            assert!(matches!(event.kind, crate::event::Kind::Other(ref k, ref d) if k == "market" && *d == want));
+            assert!(crate::lab::sim::parse_message(&event).unwrap().is_none());
+            assert!(source.next().unwrap().is_none());
+            std::fs::remove_file(path).unwrap();
+        }
+        assert!(market_record(b"[]", 1200).unwrap().is_none());
     }
 
     // STOP and signal dispositions are process-wide, so each scenario runs

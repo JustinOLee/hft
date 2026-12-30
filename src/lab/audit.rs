@@ -1,6 +1,6 @@
 //! Offline audit of a closed session. Extra hashing passes stay out of backtests.
 use super::{config::Config, merge::MergedReader, sim::Sim};
-use crate::{queue::EventReader, Error};
+use crate::Error;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{io::{Read, Write}, path::Path, process::Command};
@@ -30,9 +30,7 @@ pub(super) fn run(dir: &str, mut cfg: Config, allow_incomplete: bool) -> Result<
     let mut events = MergedReader::open_dir(dir, allow_incomplete)?;
     let before = events.sources.iter().map(|s| fingerprint(Path::new(&s.path)))
         .collect::<Result<Vec<_>, _>>()?;
-    while let Some(ev) = events.next_event()? {
-        sim.update(&ev)?;
-    }
+    events.replay(std::slice::from_mut(&mut sim))?;
     let report = sim.finish()?;
     let mut files = Vec::new();
     let mut legacy = false;
@@ -47,12 +45,18 @@ pub(super) fn run(dir: &str, mut cfg: Config, allow_incomplete: bool) -> Result<
         files.push(json!({"coverage":c, "bytes":digest.0, "sha256":digest.1}));
     }
     let (_, binary) = fingerprint(&std::env::current_exe()?)?;
+    // Stderr, like the other modes: stdout is the manifest alone.
+    super::warn_fee_mismatch(report.fee_mismatch);
+    let fees = cfg.fees()?;
+    let assumptions = fees.describe(&cfg.model);
+    // The resolved config shows the numbers charged, whoever supplied them.
+    (cfg.fee_rate, cfg.maker_fee_rate) = (Some(fees.taker), Some(fees.maker));
     let manifest = json!({
         "manifest_version": 1,
         "checkout_revision": git(&["rev-parse", "HEAD"]),
         "checkout_dirty": git(&["status", "--porcelain"]).map(|s| !s.is_empty()),
         "binary_sha256": binary,
-        "config": cfg, "sources": files,
+        "config": cfg, "sources": files, "maker_queue": report.maker_queue,
         "clock": "local event time, unix ns",
         "replay_cutoff_ns": events.cutoff_ns,
         "integrity": if events.cutoff_ns.is_some() { "incomplete" } else if legacy { "legacy_unverified" } else { "sequenced" },
@@ -63,6 +67,11 @@ pub(super) fn run(dir: &str, mut cfg: Config, allow_incomplete: bool) -> Result<
         "unknown_results": report.unknown, "unmatched_resolutions": report.unmatched,
         "pnl": report.pnl, "est_pnl": report.est_pnl, "open_cost": report.open_cost,
         "trimmed_shares": report.trimmed_shares, "conflict_paid": report.conflict_paid,
+        "depth_blocked": report.depth_blocked,
+        "late_orders": report.late_orders,
+        "assumptions": assumptions, "fee_mismatch": report.fee_mismatch,
+        "fee_evidence": {"confirmed": report.fee_confirmed, "mismatched": report.fee_mismatch,
+                         "without_evidence": report.fee_without_evidence},
     });
     let mut out = std::io::stdout().lock();
     serde_json::to_writer_pretty(&mut out, &manifest)?;
