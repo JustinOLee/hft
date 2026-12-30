@@ -2,8 +2,8 @@
 
 Manager and specialist: Platform Engineering Manager (Claude); build specialist.
 Registry: [TICKETS.md](../TICKETS.md). Dependency integrated: P-07a.
-Branch: `claude/p07b-ci`. **Commit locally; do not push.** The GitHub login on this
-machine cannot yet push workflow files. Keep this branch apart from `claude/sprint-fills`.
+Branch: `claude/p07b-ci`, integrating into `claude/sprint-fills`. The worker commits; the
+manager reviews the workflow before pushing it, because a push can start it on GitHub.
 Owned files: `.github/workflows/tests.yml` and the setup and testing part of `README.md`.
 Read-only: everything else. Do not change code to make a check pass; report it.
 
@@ -38,11 +38,12 @@ offline checks pass, from a clean checkout, with no secrets and no exchange acce
 | AC2 | A deliberately broken test in each job, in a scratch clone | That job's command exits non-zero |
 | AC3 | The workflow file | Parses as YAML; permissions, pins and time limits as above |
 | AC4 | A new reader of README.md | Can install and run the same checks with the listed commands |
+| AC5 | The reviewed workflow runs on GitHub | Every job passes, or each failure is explained (manager) |
 
 Reading public GitHub pages to check action versions is allowed; nothing else online.
-State clearly that the workflow has not run on GitHub, and that this machine is ARM64
-while the default GitHub machine is x86-64.
+This machine is ARM64 and the default GitHub machine is x86-64, so local passes are not
+proof. After review the manager pushes the branch and records the first GitHub run (AC5).
 
 ## Verification and handoff
 
-`git diff --check`. Return one local commit, pass/fail per AC with evidence, and limits.
+`git diff --check`. Return one commit, not pushed, pass/fail per AC with evidence, and limits.
