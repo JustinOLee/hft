@@ -80,6 +80,7 @@ reactor logs each action *before* carrying it out.
 | `lab/validate.rs` | Reject malformed messages before the simulator sees them | `message` |
 | `lab/audit.rs` | Print a manifest: file hashes, settings, coverage, exclusions | `run` |
 | `lab/sim.rs` | Simulator: spot, windows, simulated orders, scoring | `Sim::update_parsed`, `evaluate` |
+| `lab/assumptions.rs` | Named fee schedules, the one supported contract, comparing recorded fees with the run's | `Fees`, `check_contract` |
 | `lab/pmbook.rs`, `lab/paper.rs` | Polymarket book; cash, fills, fees, payouts | `PmBook`, `Paper::buy` |
 | `lab/model.rs`, `lab/vol.rs` | P(Up) and the volatility estimate | `prob_up_avg`, `Vol` |
 | `lab/strategy.rs`, `lab/config.rs` | Strategies; every setting and its default | `Strategy`, `Config` |

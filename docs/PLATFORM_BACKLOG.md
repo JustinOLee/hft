@@ -142,8 +142,9 @@ export sink fails the run; malformed input produces visible counts and status.
 Dependencies: none.
 
 ### P-03 — Explicit contract, fee, and outcome assumptions (M)
-P-03a [separate official and estimated results](tickets/P-03a-outcomes.md) done 2026-12-30. Contract and
-fee versions remain.
+P-03a [separate official and estimated results](tickets/P-03a-outcomes.md) and P-03b
+[named fee and contract assumptions](tickets/P-03b-assumptions.md) done 2026-12-30.
+Open: fee rounding, a verified Kalshi fee, and seeing the venue's fee fields in a live reply.
 
 Evidence: `avg60` is described as the actual rule based on proxy matching; fee
 rates are global defaults; `Window::result` fell back to a proxy outcome (fixed).

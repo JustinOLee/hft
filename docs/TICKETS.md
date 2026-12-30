@@ -16,7 +16,7 @@ No parallel GitHub Issues tracker is required.
 | [P-07b](tickets/P-07b-ci.md) | P1 | VERIFIED on sprint branch | Platform | Claude Code (Sonnet) | Claude manager | `claude/p07b-ci` → `claude/sprint-fills` |
 | [P-05b](tickets/P-05b-arrivals.md) | P0 | VERIFIED on sprint branch | Platform | Claude Code (Sonnet) | Claude manager | `claude/p05b-arrivals` → `claude/sprint-fills` |
 | [P-05c](tickets/P-05c-queue-bounds.md) | P0 | VERIFIED on sprint branch | Platform | Claude Code (Sonnet) | Claude manager | `claude/p05c-queue` → `claude/sprint-fills` |
-| [P-03b](tickets/P-03b-assumptions.md) | P0 | ASSIGNED | Platform | Claude Code (Sonnet) | Claude manager | `claude/p03b-assumptions` → `claude/sprint-fills` |
+| [P-03b](tickets/P-03b-assumptions.md) | P0 | VERIFIED on sprint branch | Platform | Claude Code (Sonnet) | Claude manager | `claude/p03b-assumptions` → `claude/sprint-fills` |
 
 ## Status changes
 

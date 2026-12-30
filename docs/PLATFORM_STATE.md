@@ -40,7 +40,7 @@ defect to fix ([research journal](RESEARCH.md)).
 | Discovery research packets | Works offline | `discovery/scripts/test-packet.sh` |
 | Automated checks on GitHub (CI) | Works; runs on every pull request | [First run](https://github.com/JustinOLee/hft/actions/runs/52695741258), 2026-12-30 |
 
-On 2026-12-30, 165 Rust tests and 57 Python tests passed, on ARM64 and x86-64 Linux. All are
+On 2026-12-30, 175 Rust tests and 57 Python tests passed, on ARM64 and x86-64 Linux. All are
 offline and use synthetic data.
 
 ## Known correctness issues
@@ -48,8 +48,7 @@ offline and use synthetic data.
 | Issue | Consequence | Fix |
 | --- | --- | --- |
 | Resting simulated orders are dropped during data gaps and crossed books | Real orders could still fill at bad prices, so maker results can look too good. Check `dropped_orders` and `crossed_books` | P-05, open |
-| Fee rates are global defaults with no venue or date | Profit can use the wrong fee | P-03, open |
-| `research/sweep.py` does not show `open_cost` | A setting with much unsettled money can look flat | P-08, open |
+| The Kalshi fee (0.07) was never verified | After-fee Kalshi results, KL-01 included, depend on it | P-03, open |
 
 ## What has been checked, and how far
 

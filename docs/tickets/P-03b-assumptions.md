@@ -95,3 +95,14 @@ limits, docs now wrong.
 
 Excluded: fee rounding, maker rebates, fees that change inside one run (split it with
 `first_window`/`last_window`), Kalshi support, the core, and any live request.
+
+## Outcome, 2026-12-30
+
+Specialist commit `accec60`. All criteria pass. The manager reviewed the change and reran
+the combined suite. On the real recording, five configs gave the same output as before
+apart from the new fields.
+
+The new row fields sit before `maker_queue=`, because an existing test requires that field
+last. Limits: the venue's fee fields have never been seen in a live reply, so the first new
+recording should be checked for them. Older recordings hold no fee evidence. Reusing the
+`config` block of an audit labels the run `custom`.
