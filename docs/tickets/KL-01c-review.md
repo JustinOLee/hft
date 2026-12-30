@@ -59,5 +59,7 @@ with Python 3.12.3. No Rust files changed.
 - AC4–AC6 addressed in the PR report, summaries and ticket corrections.
   Gross evidence remains inconclusive. The separate live-book claim and
   venue fee assumption remain unverified. QR-001 remains open.
-- The PR is pending follow-up review and user approval. No merge into
-  `main` performed. Record integration evidence before retiring the row.
+- Quant re-reviewed `1665a03`, reproduced the five decision tests, checked
+  the retained output hash and reported no remaining blockers. Platform
+  clarified the near-close fallback in the report. User approval and
+  integration verification remain pending.
