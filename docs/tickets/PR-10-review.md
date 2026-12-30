@@ -61,3 +61,16 @@ Codex reviews A, B and C independently, checks regression failures on the
 reviewed code, then integrates sequentially on `codex/pr10-review`.
 Verify the combined offline Rust suite, replay cases, sweep tests and diff.
 Update documentation and PR #10. Leave main unchanged pending user approval.
+
+### Integration review follow-up
+
+The first A draft inserted an internal event named `boundary_ahead` and
+reserved that name in recordings. Preserve the ability to read unknown event
+kinds and keep the generic merge output identical to its input records.
+Opus may also edit the replay loops and imports in `src/lab/mod.rs` and
+`src/lab/audit.rs` to share timestamp handling. C has finished and owns
+only the warning and its tests. Avoid sorting or changing the recording.
+Check an unknown event named `boundary_ahead` stays inert.
+
+The user has authorized merging #10 after review and approval. The manager
+will verify the combined build and CI before merging.
