@@ -119,6 +119,26 @@ fn a_better_price_back_still_waits_for_the_best_bid() {
     assert_eq!(improving("better-back", json!({"maker_queue":"back"})).fills(), filled(1_200_500));
 }
 
+/// PR-10: 0.29 reaches us (past the 50 ahead, when last in line), by a sale or
+/// a crossing offer; later sales fill the other 9.71 and no more.
+#[test]
+fn a_fractional_partial_fill_leaves_no_remainder() {
+    let offer = |ms, size: &str| message(ms, json!({"event_type":"price_change", "price_changes":[
+        {"asset_id":"U", "side":"SELL", "price":"0.40", "size":size}]}));
+    for (queue, size) in [("front", "0.29"), ("back", "50.29")] {
+        for (how, first) in [("sale", sell(1_200_300, "0.40", size)), ("offer", offer(1_200_300, size))] {
+            let later = vec![first, sell(1_200_500, "0.40", "10"), sell(1_200_700, "0.40", "10")];
+            let s = Session::new(&format!("fraction-{queue}-{how}"), json!({"maker_queue":queue}), "0.39", later);
+            assert_eq!(s.fills(), [(1_200_300, "0.29 @ 0.400".to_string()), (1_200_500, "9.71 @ 0.400".to_string())],
+                       "{queue} {how}");
+            // 10 shares at 40c, Up won.
+            let out = s.text(&["backtest"]);
+            let row: Vec<_> = out.lines().find(|l| l.starts_with("queue ")).unwrap().split_whitespace().collect();
+            assert_eq!(row[1..3], ["+6.00", "2"], "{queue} {how}: {out}");
+        }
+    }
+}
+
 /// The result row and audit say which case was used; only "front" adds a note.
 #[test]
 fn every_result_is_labelled() {
