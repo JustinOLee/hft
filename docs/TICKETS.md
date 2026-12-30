@@ -8,7 +8,7 @@ No parallel GitHub Issues tracker is required.
 
 | Ticket | Priority | Status | Department | Implementer | Reviewer | Branch / PR |
 | --- | --- | --- | --- | --- | --- | --- |
-| [KL-01c](tickets/KL-01c-review.md) | P0 | ASSIGNED | Platform | Claude Code | Codex, Quant Research | `claude/kl01-review` → `claude/sprint-lag` / #6 |
+| [KL-01c](tickets/KL-01c-review.md) | P0 | IN_REVIEW | Platform | Claude Code | Codex, Quant Research | `claude/kl01-review` → `claude/sprint-lag` / #6 |
 
 ## Status changes
 
