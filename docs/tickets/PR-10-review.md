@@ -60,7 +60,7 @@ rates unchanged. No warning for agreement or absent evidence. Test via CLI.
 Codex reviews A, B and C independently, checks regression failures on the
 reviewed code, then integrates sequentially on `codex/pr10-review`.
 Verify the combined offline Rust suite, replay cases, sweep tests and diff.
-Update documentation and PR #10. Leave main unchanged pending user approval.
+Update documentation and PR #10. The manager handles the approved merge.
 
 ### Integration review follow-up
 
@@ -74,3 +74,31 @@ Check an unknown event named `boundary_ahead` stays inert.
 
 The user has authorized merging #10 after review and approval. The manager
 will verify the combined build and CI before merging.
+
+## Review outcome
+
+Codex integrated the three changes at `72853db` for [PR #10](https://github.com/JustinOLee/hft/pull/10).
+The regression tests for each finding failed on the original `26b26ff`.
+
+- **P-05b** (`6d06495`). All replay commands now inspect connection
+  boundaries at the current timestamp before resolving in-flight orders.
+  The reader preserves recorded order and stops at the replay cutoff. An
+  already live bid can trade before a disconnect recorded after that sale.
+  Zero-latency decisions still take effect before the next event. The
+  temporary name in the first draft has no special meaning.
+- **P-05c** (`2e5c024`). The two partial fills now total 10 shares and
+  earn $6.00 in the synthetic win. Maker quantities round down to whole
+  hundredths on entry. Smaller orders are skipped. A cash-limited fill ends
+  the order and releases the reservation for trades and offers alike.
+- **P-03b** (`681b852`). The audit emits one fee warning on stderr for
+  discrepancies. Its JSON remains parseable. Rates and counts are unchanged.
+
+On the combined build, `cargo test --locked --offline` passed 184 tests.
+Two were ignored by design, a benchmark and a helper invoked by other tests.
+All 57 Python research tests, both Discovery checks and `git diff --check`
+passed. Platform also ran 43 synthetic CLI checks covering the three findings,
+repeated fractional trades, ordering controls and unknown event handling.
+21 failed on the original code. All 43 passed on the combined build.
+
+These checks do not establish real queue position, fills during missing data,
+or historical fee applicability. No live commands were used for this review.

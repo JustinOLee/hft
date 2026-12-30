@@ -14,7 +14,9 @@ work, and [ARCHITECTURE.md](ARCHITECTURE.md) explains the code.
 
 **Trustworthy replay:** the same recording gives the same result, with gaps and
 assumptions visible. Input checks, separate result types, and the paper ledger are
-in place. Next: realistic fills (P-05) and the rest of P-03.
+in place. Replay accounts for consumed depth, order arrivals, maker queue
+scenarios and named fees. See the [PR #10 review](tickets/PR-10-review.md)
+for the timing and quantity regressions covered.
 KL-01 recommends shelving the tested taker rule under its fee assumption.
 
 No trading strategy has shown an edge after fees. That is a valid result, not a
@@ -40,8 +42,8 @@ defect to fix ([research journal](RESEARCH.md)).
 | Discovery research packets | Works offline | `discovery/scripts/test-packet.sh` |
 | Automated checks on GitHub (CI) | Works; runs on every pull request | [First run](https://github.com/JustinOLee/hft/actions/runs/52695741258), 2026-12-30 |
 
-On 2026-12-30, 175 Rust tests and 57 Python tests passed, on ARM64 and x86-64 Linux. All are
-offline and use synthetic data.
+On 2026-12-30, 184 Rust tests and 57 Python tests passed locally on ARM64 Linux.
+The offline suites use synthetic data. GitHub checks x86-64 on each pull request.
 
 ## Known correctness issues
 
