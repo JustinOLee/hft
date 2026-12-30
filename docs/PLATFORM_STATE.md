@@ -38,7 +38,7 @@ defect to fix ([research journal](RESEARCH.md)).
 | Live paper trading | Not built | P-10 |
 | Kalshi settlement index (BRTI) | Readable with `hft get` | [E-01a results](../experiments/kalshi-binary-feed/E-01a-results.md): 7 of 7 settlements matched to the cent |
 | Discovery research packets | Works offline | `discovery/scripts/test-packet.sh` |
-| Automated checks on GitHub (CI) | Not built | P-07 |
+| Automated checks on GitHub (CI) | Works; runs on every pull request | [First run](https://github.com/JustinOLee/hft/actions/runs/52695741258), 2026-12-30 |
 
 On 2026-12-30, 102 Rust tests and 24 Python tests passed on ARM64 Linux. All are
 offline and use synthetic data.
@@ -47,7 +47,6 @@ offline and use synthetic data.
 
 | Issue | Consequence | Fix |
 | --- | --- | --- |
-| Recorded depth can be bought repeatedly | Paper fills can look too good | P-05, open |
 | Resting simulated orders are dropped during data gaps and crossed books | Real orders could still fill at bad prices, so maker results can look too good. Check `dropped_orders` and `crossed_books` | P-05, open |
 | Fee rates are global defaults with no venue or date | Profit can use the wrong fee | P-03, open |
 | `research/sweep.py` does not show `open_cost` | A setting with much unsettled money can look flat | P-08, open |

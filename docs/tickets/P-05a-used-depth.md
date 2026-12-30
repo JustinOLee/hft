@@ -76,3 +76,11 @@ focused commit, pass/fail per AC with evidence, decisions, limits, and docs now 
 
 Excluded: when orders arrive (P-05b), place in line for resting orders (P-05c), any
 effect of our orders on other traders, and changes to strategies.
+
+## Outcome, 2026-12-30
+
+Specialist commit `10bae78`. All criteria pass. Taken shares are whole hundredths and
+survive a reset. The refresh rule runs only after a message passes the crossed-book check.
+Levels under 0.01 shares are skipped. The manager reran the combined suite and confirmed
+that 12 tests fail if taken shares are ignored. On one synthetic session `fair_value`
+fell from +128.81 to +118.29, which shows the direction, not a real-world size.

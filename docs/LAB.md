@@ -107,6 +107,9 @@ Each row then continues with `name=value` entries:
 - **conflict_paid**: cash paid on a result that was later disputed.
 - **trimmed_shares**: shares asked for beyond `max_shares`, added up over every
   decision. It is not the number that would have filled.
+- **depth_blocked**: shares a taker order missed only because we had already bought
+  them. A strategy that sees no offer sends no order, so 0 does not mean depth never
+  mattered.
 
 The header line also says how often **"Coinbase close ≥ open"** agreed
 with the **official** result. The market settles on Chainlink's price, not

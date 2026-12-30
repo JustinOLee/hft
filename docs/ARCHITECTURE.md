@@ -181,9 +181,8 @@ best YES ask = $1 − best NO bid.
 - The core prints fills but keeps no positions, and does not see orders left
   open by an earlier run (L-01). It has no central risk limits (L-02).
 - The lab is built around five-minute BTC Up/Down markets (P-09, P-12).
-- Simulated orders do not use up recorded depth, and maker fills assume first
-  place in line (P-05).
-- Lab money is floating point, and recorded depth can be bought repeatedly (P-04, P-05).
+- Paper orders use up the depth they buy, but maker fills assume first place in line (P-05).
+- Lab money is floating point (P-04).
 - Binary WebSocket messages are logged as a length only.
 - In `net.rs` and `http.rs`, DNS, connecting, handshakes, requests, and writes have
   no timeout. A silent server can hold a lab recorder thread, so a second Ctrl-C

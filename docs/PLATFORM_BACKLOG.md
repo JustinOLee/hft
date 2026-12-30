@@ -43,7 +43,7 @@ or report engine. It does not mean supporting every asset class or venue upfront
 | Lab recording | Coinbase and Kraken spot tickers, Polymarket BTC five-minute market discovery/books, outcome polling, gzip logs, connection watchdog | Fixed market family; rollover reconnects cause gaps; liveness is not price freshness |
 | Lab replay | Stable merge of per-feed logs; multiple configurations share a parse pass | Strict time and sequence checks, opt-in recovery for cut-off tails, legacy completeness unverified |
 | Models and decisions | Point/average probability models, EWMA volatility, selectable spot source, `none`, `always_up`, fair-value taker/maker | Binary BTC assumptions embedded in simulator and strategy view |
-| Paper execution | Delayed taker orders walking asks, cash limits, approximate maker fills/cancels, fees, settlement | Buy-only intents, reusable recorded depth, simplified priority, floating-point money |
+| Paper execution | Delayed taker orders walking asks, cash limits, approximate maker fills/cancels, fees, settlement | Buy-only intents, simplified priority, floating-point money |
 | Evaluation | P&L/fee/fill summary, Brier scores, per-evaluation CSV, Python history analysis and train/test sweeps | Fee and contract versions are not recorded; no complete durable run artifact |
 | Tests | 39 Rust tests pass with `cargo test --locked` on review date | The live pilot covers selected market-data endpoints only |
 
@@ -180,7 +180,9 @@ Dependencies: P-02, P-03.
 
 ### P-05 — Honest simulated execution and scheduling (L)
 
-Evidence: taker fills reuse unchanged recorded depth. Maker fills assume favorable
+P-05a [paper orders use up depth](tickets/P-05a-used-depth.md) done 2026-12-30.
+
+Evidence: maker fills assume favorable
 priority from price improvement and infer trades from public messages. Due orders
 execute at the next input event, which can change behavior across gaps/boundaries.
 
@@ -216,6 +218,7 @@ Dependencies: P-02; connect P-01/P-03 diagnostics as they land.
 
 ### P-07 — Offline demonstration and repeatable development checks (M)
 [P-07a synthetic lab demo](tickets/P-07a-demo.md) available offline.
+[P-07b](tickets/P-07b-ci.md) runs the offline tests on every pull request.
 
 Work: add a small redistributable/synthetic event recording with known expected
 behavior, a root README, documented Rust/Python setup, and CI for offline tests.
