@@ -250,7 +250,9 @@ impl Reactor {
                 match self.actions.try_recv() {
                     Ok(action) => self.execute(action)?,
                     Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => return Ok(()), // state machine finished
+                    // The state machine is done and this was woken to notice.
+                    // Everything it had queued has been executed above.
+                    Err(TryRecvError::Disconnected) => return Ok(()),
                 }
             }
 
@@ -656,4 +658,124 @@ fn drive_rest(conn: &mut Conn, log: &mut dyn EventWriter) -> Result<usize, Error
 
 fn now_ms() -> u64 {
     eventlog::now_nanos() / 1_000_000
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::sync::mpsc;
+
+    /// Collects event kinds instead of writing a file. Fails once full.
+    struct Memory {
+        kinds: mpsc::Sender<String>,
+        room: usize,
+    }
+
+    impl EventWriter for Memory {
+        fn write(&mut self, _conn: u64, kind: &str, _data: Value) -> io::Result<()> {
+            self.room = self.room.checked_sub(1).ok_or_else(|| io::Error::other("disk full"))?;
+            self.kinds.send(kind.into()).unwrap();
+            Ok(())
+        }
+    }
+
+    /// Credentials from a throwaway key made of fixed bytes.
+    fn credentials() -> Credentials {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let file = |ext| std::env::temp_dir().join(format!("hft-reactor-{}-{n}.{ext}", std::process::id()));
+        let (pem, env) = (file("pem"), file("env"));
+        let mut der = b"\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20".to_vec();
+        der.extend([7; 32]);
+        let label = |edge| format!("-----{edge} {} KEY-----\n", "PRIVATE");
+        std::fs::write(&pem, format!("{}{}\n{}", label("BEGIN"), STANDARD.encode(der), label("END"))).unwrap();
+        std::fs::write(&env, format!("KALSHI_ENV=demo\nKALSHI_KEY_ID=test\nKALSHI_KEY_FILE={}\n", pem.display())).unwrap();
+        let creds = Credentials::load(env.to_str().unwrap());
+        std::fs::remove_file(pem).unwrap();
+        std::fs::remove_file(env).unwrap();
+        creds.unwrap()
+    }
+
+    /// A reactor that never touches the network and has no timer due, so only
+    /// the waker can get it out of its wait.
+    fn offline(actions: Receiver<Action>, room: usize) -> (Reactor, Arc<Waker>, Receiver<String>) {
+        let (kinds, logged) = mpsc::channel();
+        let (mut reactor, waker) =
+            Reactor::new(Box::new(Memory { kinds, room }), credentials(), &["T".into()], actions, None).unwrap();
+        let never = Instant::now() + Duration::from_secs(3600);
+        reactor.next_ws_attempt = never;
+        reactor.next_rest_attempt = never;
+        reactor.next_tick = never;
+        (reactor, waker, logged)
+    }
+
+    fn cancel(id: usize) -> Action {
+        Action::Cancel { ticker: "T".into(), order_id: id.to_string() }
+    }
+
+    /// Run the reactor on its own thread; the result arrives on the channel.
+    fn start(reactor: Reactor) -> Receiver<Result<(), String>> {
+        let (done, result) = mpsc::channel();
+        std::thread::spawn(move || done.send(reactor.run().map_err(|e| e.to_string())));
+        result
+    }
+
+    const HANG: Duration = Duration::from_secs(30);
+
+    #[test]
+    fn closing_the_sink_stops_the_reactor_after_the_queued_actions() {
+        // Many times, because a wake-up sent too early loses only sometimes.
+        for _ in 0..200 {
+            let (tx, rx) = mpsc::channel();
+            let (reactor, waker, logged) = offline(rx, 100);
+            let result = start(reactor);
+            let sink = crate::ActionSink { tx, waker };
+            for id in 0..3 {
+                sink.send(cancel(id)).unwrap();
+            }
+            let _waker = sink.close();
+            assert_eq!(result.recv_timeout(HANG).expect("the reactor never woke up"), Ok(()));
+            // The log writer is gone, so this ends. Logged, and nothing sent.
+            assert_eq!(logged.iter().collect::<Vec<_>>(), ["action"; 3]);
+        }
+    }
+
+    /// `live` without the network: the strategy asks for a resync and finishes
+    /// on the same event, so the action is still queued when it stops.
+    #[test]
+    fn a_finished_session_has_logged_its_last_action() {
+        let path = std::env::temp_dir().join(format!("hft-finish-{}.log", std::process::id()));
+        let path = path.to_str().unwrap();
+        for _ in 0..20 {
+            let _ = std::fs::remove_file(path);
+            let mut log = eventlog::EventLog::create(path).unwrap();
+            log.write(0, "start", json!({ "tickers": ["T"], "test_resync": true, "strategy": "place_cancel" })).unwrap();
+            log.write(WS_CONN, "http_request", json!("")).unwrap();
+            log.write(WS_CONN, "http_response", json!("HTTP/1.1 101 Switching Protocols")).unwrap();
+            let snapshot = r#"{"type":"orderbook_snapshot","sid":1,"seq":1,"msg":{"market_ticker":"T","yes_dollars_fp":[["0.0100","10.00"]]}}"#;
+            log.write(WS_CONN, "ws_in", json!(snapshot)).unwrap();
+            let (tx, rx) = mpsc::channel();
+            let (mut reactor, waker, _) = offline(rx, 0);
+            reactor.log = Box::new(log);
+            let worker = crate::Worker::spawn(move || reactor.run());
+            crate::follow_live(path, worker, crate::ActionSink { tx, waker }, HANG).unwrap();
+            let text = std::fs::read_to_string(path).unwrap();
+            let last: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+            assert_eq!((last["kind"].as_str(), last["data"]["action"].as_str()), (Some("action"), Some("resync")));
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_failed_log_write_stops_the_reactor_with_the_cause() {
+        let (tx, rx) = mpsc::channel();
+        let (reactor, waker, logged) = offline(rx, 1);
+        let result = start(reactor);
+        let sink = crate::ActionSink { tx, waker };
+        sink.send(cancel(1)).unwrap();
+        sink.send(cancel(2)).unwrap();
+        assert_eq!(result.recv_timeout(HANG).unwrap(), Err("disk full".into()));
+        assert_eq!(logged.iter().count(), 1);
+    }
 }
