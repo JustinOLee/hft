@@ -85,7 +85,8 @@ reactor logs each action *before* carrying it out.
 | `lab/strategy.rs`, `lab/config.rs` | Strategies; every setting and its default | `Strategy`, `Config` |
 
 `research/` holds separate Python scripts. They fetch history or read the lab's
-CSV; the `brti_*.py` scripts read `brti-record` captures. `research/sweep.py` runs the release binary and parses its printed table,
+CSV; the `brti_*.py` scripts read `brti-record` captures; `kl01_*.py` download and analyze
+Kalshi's trade and index history. `research/sweep.py` runs the release binary and parses its printed table,
 so changing that table's columns can break it.
 
 ## Life of an event
