@@ -12,6 +12,9 @@ from brti_history import mean
 
 MINUTE = 60_000
 QUARTER = 15 * MINUTE
+# The recorder's limit (src/brti.rs): Kalshi sends a heartbeat Ping after 10 s
+# without data, so longer silence than this cannot be told from a dead socket.
+MAX_SILENCE_NS = 15 * 10**9
 
 
 def log_path(directory, feed):
@@ -40,11 +43,16 @@ def open_log(path):
 def messages(path, channel, ticker, coverage=None):
     """One socket per file. Reject a broken stream instead of filling its gaps.
 
-    If given, coverage["end"] receives the time of the capture_end record."""
+    If given, coverage receives what shows the connection was alive: "heard",
+    the time of the last data frame or Ping; "silence", the longest wait in ns
+    from subscription to capture_end; and "pings", how many were logged."""
     sid = None
     expected = 1
     last = 0
     ended = False
+    subscribed = None
+    heard = None
+    silence = pings = 0
     with open_log(path) as rows:
         start = json.loads(next(rows, "null"))
         if start is None:
@@ -60,8 +68,13 @@ def messages(path, channel, ticker, coverage=None):
                 ended = event["data"]["ok"]
                 if not ended:
                     raise ValueError(f"{path}: failed capture")
-                if coverage is not None:
-                    coverage["end"] = last
+            if event["kind"] == "ws_out":
+                subscribed = heard = last
+            elif heard is not None and event["kind"] in ("ws_in", "ws_ping", "capture_end"):
+                silence = max(silence, last - heard)
+                if event["kind"] != "capture_end":
+                    heard = last
+                pings += event["kind"] == "ws_ping"
             if event["kind"] != "ws_in":
                 continue
             frame = json.loads(event["data"])
@@ -76,6 +89,10 @@ def messages(path, channel, ticker, coverage=None):
             yield last, frame
     if not ended or expected == 1:
         raise ValueError(f"{path}: unfinished or empty capture")
+    if coverage is not None:
+        if subscribed is None:
+            raise ValueError(f"{path}: no subscription record, liveness cannot be shown")
+        coverage.update(heard=heard, silence=silence, pings=pings)
 
 
 def index_rows(frames):
@@ -132,10 +149,12 @@ def align(rows, stream):
     # A book sends nothing while nothing changes, so the last quote can be old
     # and still be the book: in a complete sequence any change in between would
     # have appeared. So book_ns is kept, not expired here; each study picks its
-    # own age limit. The limit of that argument: a sequence with no gap shows no
-    # message was lost before the last one received, not that messages arrived
-    # promptly. A stalled or silently dead connection looks exactly like a quiet
-    # market until a later message arrives.
+    # own age limit. A sequence alone cannot tell a quiet market from a dead
+    # connection; report() does that with the heartbeat Pings. What remains: a
+    # stall shorter than the limit can still delay messages, so a ts can be late
+    # by up to that long and an old quote can look current meanwhile. The limit
+    # bounds gaps between arrivals, not delay: a backlogged connection that
+    # keeps delivering late messages passes.
     # Ties use the preceding quote. Drain the full stream to verify its end.
     i = n = 0
     prev = (None, None, None)
@@ -160,12 +179,19 @@ def report(directory, output):
     rows = list(index_rows(messages(brti_log, "cfbenchmarks_value", ticker)))
     coverage = {}
     n = align(rows, quotes(messages(book_log, "orderbook_delta", ticker, coverage), ticker))
-    # The two readers stop separately. After the book's capture ended nothing
-    # was watching it, so no quote is valid there, however recent.
+    if coverage["silence"] > MAX_SILENCE_NS:
+        problem = (f"{book_log}: book silent for {coverage['silence'] / 1e9:.3f} s, "
+                   f"over the {MAX_SILENCE_NS // 10**9} s limit")
+        if not coverage["pings"]:
+            problem += "; no Pings are logged (older capture?), so liveness cannot be shown"
+        raise ValueError(problem)
+    # Only a later frame or Ping confirms the connection was still alive. This
+    # also covers ticks logged after the book's reader stopped.
     for row in rows:
-        if row["local_ns"] >= coverage["end"]:
+        if row["local_ns"] > coverage["heard"]:
             row.update(book_ns=None, bid=None, ask=None)
     print(ticker, len(rows), "index ticks,", n, "book frames")
+    print(f"longest book silence {coverage['silence'] / 1e9:.3f} s")
     for field in ("source_to_received_ms", "received_to_send_ms", "local_minus_send_ms"):
         values = sorted(r[field] for r in rows)
         print(field, "median", statistics.median(values), "p95", values[(95 * len(values) - 1) // 100])
