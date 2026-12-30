@@ -14,9 +14,9 @@ No parallel GitHub Issues tracker is required.
 | [P-05a](tickets/P-05a-used-depth.md) | P0 | VERIFIED on sprint branch | Platform | Claude Code (Sonnet) | Claude manager | `claude/p05a-depth` → `claude/sprint-fills` |
 | [P-11b](tickets/P-11b-core-exit.md) | P1 | VERIFIED on sprint branch | Platform | Claude Code (Opus) | Claude manager | `claude/p11b-core-exit` → `claude/sprint-fills` |
 | [P-07b](tickets/P-07b-ci.md) | P1 | VERIFIED on sprint branch | Platform | Claude Code (Sonnet) | Claude manager | `claude/p07b-ci` → `claude/sprint-fills` |
-| [P-05b](tickets/P-05b-arrivals.md) | P0 | VERIFIED on sprint branch | Platform | Claude Code (Sonnet) | Claude manager | `claude/p05b-arrivals` → `claude/sprint-fills` |
-| [P-05c](tickets/P-05c-queue-bounds.md) | P0 | VERIFIED on sprint branch | Platform | Claude Code (Sonnet) | Claude manager | `claude/p05c-queue` → `claude/sprint-fills` |
-| [P-03b](tickets/P-03b-assumptions.md) | P0 | VERIFIED on sprint branch | Platform | Claude Code (Sonnet) | Claude manager | `claude/p03b-assumptions` → `claude/sprint-fills` |
+| [P-05b](tickets/P-05b-arrivals.md) | P0 | IN_PROGRESS | Platform | Claude Code (Opus) | Codex | [Review fixes](tickets/PR-10-review.md) on `claude/pr10-ties` → `claude/sprint-fills` / #10 |
+| [P-05c](tickets/P-05c-queue-bounds.md) | P0 | IN_PROGRESS | Platform | Claude Code (Sonnet) | Codex | [Review fixes](tickets/PR-10-review.md) on `claude/pr10-quantity` → `claude/sprint-fills` / #10 |
+| [P-03b](tickets/P-03b-assumptions.md) | P0 | IN_PROGRESS | Platform | Claude Code (Sonnet) | Codex | [Review fixes](tickets/PR-10-review.md) on `claude/pr10-audit` → `claude/sprint-fills` / #10 |
 
 ## Status changes
 
