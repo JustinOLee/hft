@@ -32,7 +32,7 @@ defect to fix ([research journal](RESEARCH.md)).
 | Stopping a recording with Ctrl-C | Works | 15-minute live recording on 2026-12-30, plus tests |
 | Finishing a recording when the VM stops or the terminal closes | Works offline | Tests send real signals to fake feeds; not tried on a real VM stop |
 | Replaying a cut-off recording | Works with `--allow-incomplete` | [Recovery rules](tickets/P-06-integrity.md#prefix-recovery) |
-| BRTI and Kalshi book recorder | One live pilot; compression and the dead-connection check are tested offline only | [Method and results](../experiments/kalshi-binary-feed/BRTI.md) |
+| BRTI and Kalshi book recorder | Works; live five-minute captures on 2026-12-30 passed every check. The dead-connection failure itself is tested offline only | [Method and results](../experiments/kalshi-binary-feed/BRTI.md) |
 | Offline demo | Works | [README](../README.md) |
 | Live paper trading | Not built | P-10 |
 | Kalshi settlement index (BRTI) | Readable with `hft get` | [E-01a results](../experiments/kalshi-binary-feed/E-01a-results.md): 7 of 7 settlements matched to the cent |
