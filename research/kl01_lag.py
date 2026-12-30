@@ -8,10 +8,11 @@ under "Output" in docs/tickets/KL-01a-fetch.md.
 Nothing used to make a decision at time t is labelled after t. Only scoring
 (markout, settlement, price paths around an event) looks later.
 
-Results marked "diagnostic" are not part of the specification and cannot
-change its decision. They size two known biases: average trade price mixes
+Results marked "diagnostic" size two known biases: average trade price mixes
 bid and ask prints in whatever proportion happened to trade, and regressing
-on the last trade price picks up bid-ask bounce.
+on the last trade price picks up bid-ask bounce. Only one can affect the
+decision: "promising" also needs the primary test's side-balanced markout to
+have a lower bound above zero (clarification 2 in the specification).
 """
 import argparse
 import csv
@@ -553,18 +554,24 @@ def summarize_correlation(acc):
 
 
 def decide(primary):
-    """The decision rule, applied to M2 markout after fees at 0.25 s, all events."""
+    """The decision rule, applied to M2 after fees at 0.25 s, all events, in cents.
+
+    A markout upper bound below 0.5 rejects whatever else holds: an effect that
+    small does not matter even if it is real. "Promising" needs lower bounds
+    above zero for both the markout and the side-balanced markout, and a
+    settlement mean that is not negative.
+    """
     markout, settlement = primary["markout"], primary["settlement"]["mean"]
-    if markout["low"] is None or settlement is None:
-        return "cannot decide: no interval or no settlement result"
-    promising = markout["low"] > 0 and settlement >= 0
-    not_worth = markout["high"] < 0.5
-    if promising and not_worth:
-        return "CONFLICT: the interval is above zero and below 0.5 cents; both rules apply"
-    if promising:
-        return "promising"
-    if not_worth:
+    balanced_low = primary["diagnostic_side_balanced_markout"]["low"]
+    if markout["low"] is None or markout["high"] is None:
+        return "cannot decide: no interval for the primary markout"
+    if markout["high"] < 0.5:
         return "not worth pursuing at our speed"
+    if settlement is None:
+        return "cannot decide: no settlement result"
+    if (markout["low"] > 0 and settlement >= 0
+            and balanced_low is not None and balanced_low > 0):
+        return "promising"
     return "inconclusive"
 
 
@@ -700,7 +707,9 @@ def report(data):
     lines = [f"KL-01 {data['half']} half, {data['days']} days, "
              f"index shifted {data['index_shift_ms']} ms",
              "Cents per contract. [95% interval from resampling whole days]. "
-             "* = diagnostic, not in the specification.", "", "Counts"]
+             "* = diagnostic.",
+             "Only the primary test's balanced* lower bound enters the decision rule: "
+             "\"promising\" needs it above zero.", "", "Counts"]
     for name, value in data["counts"].items():
         lines.append(f"  {name}: {value}")
     lines.append(f"  index: {data['index']['files']} files, {data['index']['values']} values, "

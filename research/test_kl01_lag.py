@@ -447,6 +447,52 @@ class BootstrapTest(unittest.TestCase):
         self.assertIsNone(lag.Bootstrap(["a"]).mean([("a", 1.0), ("a", 2.0)])["low"])
 
 
+class DecisionTest(unittest.TestCase):
+    """The rule itself, on made-up intervals in cents."""
+    REJECT = "not worth pursuing at our speed"
+
+    def decide(self, markout, balanced=(0.2, 2.0), settlement=1.0):
+        def interval(bounds):
+            return dict(zip(("low", "high"), bounds))
+        return lag.decide(dict(markout=interval(markout), settlement=dict(mean=settlement),
+                               diagnostic_side_balanced_markout=interval(balanced)))
+
+    def test_small_upper_bound_rejects_despite_other_evidence(self):
+        self.assertEqual(self.decide((0.1, 0.4)), self.REJECT)
+        self.assertEqual(self.decide((0.1, 0.499999)), self.REJECT)
+        self.assertEqual(self.decide((-1.4, -0.3)), self.REJECT)
+        # Rejection rests on the primary interval alone.
+        self.assertEqual(self.decide((0.1, 0.4), (None, None), None), self.REJECT)
+
+    def test_upper_bound_of_exactly_half_a_cent_does_not_reject(self):
+        self.assertEqual(self.decide((0.1, 0.5)), "promising")
+        self.assertEqual(self.decide((-0.1, 0.5)), "inconclusive")
+
+    def test_promising_needs_every_condition(self):
+        self.assertEqual(self.decide((0.1, 2.0)), "promising")
+        self.assertEqual(self.decide((0.1, 2.0), settlement=0.0), "promising")
+        self.assertEqual(self.decide((0.1, 2.0), settlement=-0.01), "inconclusive")
+        self.assertEqual(self.decide((0.0, 2.0)), "inconclusive")
+        for balanced in ((0.0, 2.0), (-0.1, 2.0), (None, None)):
+            self.assertEqual(self.decide((0.1, 2.0), balanced), "inconclusive", balanced)
+
+    def test_missing_primary_evidence_is_explicit(self):
+        self.assertEqual(self.decide((None, None)),
+                         "cannot decide: no interval for the primary markout")
+        self.assertEqual(self.decide((0.1, 2.0), settlement=None),
+                         "cannot decide: no settlement result")
+
+    def test_rule_reads_the_summary_table(self):
+        def decision(balanced):
+            row = dict(price=0.5, fee=0.01, markout=0.05, settlement=0.05, balanced=balanced,
+                       same_side=0.5, truncated=False, fallback=False)
+            rows = [(day, row) for day in ("a", "b")]
+            return lag.decide(lag.summarize_buys(rows, lag.Bootstrap(["a", "b"], draws=20)))
+        self.assertEqual(decision(0.05), "promising")
+        self.assertEqual(decision(0.005), "inconclusive")   # positive only before the fee
+        self.assertEqual(decision(None), "inconclusive")
+
+
 class ReportingTest(unittest.TestCase):
     def test_ac9_problems_are_counted(self):
         out = folder()
