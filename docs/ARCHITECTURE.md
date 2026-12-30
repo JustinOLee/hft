@@ -121,10 +121,14 @@ needs them. The lab's settings come from a separate config file.
 1. Play out what happened before this event, in time order: simulated orders and
    cancels arriving, markets closing, and the spot price going stale, each at its own
    time and on the books that earlier events left.
-2. If a feed disconnected, discard its prices or books, and drop simulated orders if
-   the books were lost. Then handle arrivals due at exactly this time, so a disconnect
-   beats an order arriving at the same instant.
-3. Apply the event to spot, book, market, or result. A crossed book is excluded
+2. Check the replayable events at this timestamp for connection boundaries.
+   An order already on its way cannot arrive at the instant a required feed
+   disconnects, even if a heartbeat or another feed's update comes first.
+   Other arrivals see the pre-event book. A zero-latency decision takes
+   effect immediately after the event that prompted it.
+3. Apply each recorded event in merge order. A disconnect invalidates the
+   affected prices or books at its recorded position. A snapshot before a
+   disconnect cannot restore the book after it. A crossed book is excluded
    until its next snapshot, and orders in that market are dropped. A market's first
    official result pays out its shares at once.
 4. If `eval_ms` has passed, ask the strategy for `Intent`s. Skip and count the
@@ -161,7 +165,7 @@ There is no offline mode for `hft lab record` itself: it connects to live venues
 | Quantity | Core | Lab |
 | --- | --- | --- |
 | Price | `i64`, 1 = $0.0001 | `f64` dollars; book keys `i64`, 1 = $0.001 |
-| Quantity | `i64`, 1 = 0.01 contract | `f64` shares |
+| Quantity | `i64`, 1 = 0.01 contract | `i64` hundredths for simulated fills and resting quantities, `f64` shares for holdings and reports |
 | Time | `u64` nanoseconds | Event time in ns; windows in Unix **seconds**; settings in ms |
 | Volatility | none | Typical log move per square-root second |
 

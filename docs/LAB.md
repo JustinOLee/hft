@@ -72,7 +72,10 @@ when interpreting historical maker results.
   "buy N shares of Up/Down at up to P" (`strategy.rs`).
 - **Fill:** after `latency_ms`, the order fills against the book *as it
   was then*, buying from the cheapest seller up, never more than was really
-  offered, minus fees (`paper.rs`).
+  offered, minus fees (`paper.rs`). A required feed disconnecting at the
+  arrival time beats an in-flight order even when another message shares
+  that timestamp. Resting bids track fills and remaining size in hundredths
+  of a share for both trades and crossing offers.
 - **Settle:** when the window's official result arrives, each winning share
   pays $1.
 
@@ -91,7 +94,8 @@ is in [RESEARCH.md](RESEARCH.md).)
   result only.
 - **fills / fees**: every trade, whatever happened to its market.
 - **fees=**: which fee schedule was charged, or `custom`. **fee_mismatch**: markets whose
-  recorded fee disagrees with it. The fee charged never changes. Older recordings hold no
+  recorded fee disagrees with it. A mismatch produces one warning on stderr
+  in backtest, export and audit. The fee charged never changes. Older recordings hold no
   fee, so 0 there does not confirm it: see `fee_evidence` in the audit.
 - **windows / traded**: how many windows had an official or estimated result,
   and how many with an official result we traded in.
