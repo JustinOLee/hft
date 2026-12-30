@@ -3,6 +3,8 @@
 //! Orders fill against the RECORDED order book, as a taker: we buy from the
 //! cheapest sellers first, up to our limit price, and only as many shares as
 //! were really offered. When a window settles, each winning share pays $1.
+//! `Sim` settles as soon as an official result arrives, and keeps the cash that
+//! unfilled orders may need out of reach of new ones.
 //!
 //! What this simple fill model gets wrong (to improve later, plan step 14):
 //!   - Our order doesn't change the book. In reality, after we buy the
@@ -37,17 +39,22 @@ pub struct Paper {
     pub cash: f64,
     pub fee_rate: f64,
     holdings: BTreeMap<(u64, Outcome), Holding>,
+    /// Shares already paid out (or found worthless). They still count against
+    /// the market's share limit: settling must not make room to buy again.
+    settled: BTreeMap<(u64, Outcome), f64>,
     pub fills: Vec<Fill>,
     pub fees: f64,
 }
 
 impl Paper {
     pub fn new(budget: f64, fee_rate: f64) -> Paper {
-        Paper { cash: budget, fee_rate, holdings: BTreeMap::new(), fills: Vec::new(), fees: 0.0 }
+        Paper { cash: budget, fee_rate, holdings: BTreeMap::new(), settled: BTreeMap::new(), fills: Vec::new(), fees: 0.0 }
     }
 
+    /// Shares bought in this market, settled or not.
     pub fn held(&self, window: u64, outcome: Outcome) -> f64 {
-        self.holdings.get(&(window, outcome)).map_or(0.0, |h| h.shares)
+        let key = (window, outcome);
+        self.holdings.get(&key).map_or(0.0, |h| h.shares) + self.settled.get(&key).copied().unwrap_or(0.0)
     }
 
     fn fee(&self, shares: f64, price: f64) -> f64 {
@@ -108,19 +115,21 @@ impl Paper {
         Some(fill)
     }
 
-    /// The window is over: pay $1 per winning share. Returns the window's
-    /// profit or loss (payout minus everything spent on it).
-    pub fn settle(&mut self, window: u64, up_won: bool) -> f64 {
-        let mut pnl = 0.0;
+    /// The result is in: pay $1 per winning share not yet settled. Returns
+    /// (cash paid, what those shares cost with fees).
+    pub fn settle(&mut self, window: u64, up_won: bool) -> (f64, f64) {
+        let (mut paid, mut cost) = (0.0, 0.0);
         for outcome in [Outcome::Up, Outcome::Down] {
             if let Some(h) = self.holdings.remove(&(window, outcome)) {
                 let won = (outcome == Outcome::Up) == up_won;
                 let payout = if won { h.shares } else { 0.0 };
                 self.cash += payout;
-                pnl += payout - h.cost;
+                paid += payout;
+                cost += h.cost;
+                *self.settled.entry((window, outcome)).or_default() += h.shares;
             }
         }
-        pnl
+        (paid, cost)
     }
 
     /// What was paid, fees included, for shares not yet settled.
@@ -162,8 +171,8 @@ mod tests {
         let mut p = Paper::new(2.0, 0.0);
         let f = p.buy(1, 0, Outcome::Up, &book(), 100.0, 0.99).unwrap();
         assert_eq!(f.shares, 4.0); // $2 buys 4 shares at 50c
-        let pnl = p.settle(0, true);
-        assert!((pnl - 2.0).abs() < 1e-9 && (p.cash - 4.0).abs() < 1e-9);
+        let (paid, cost) = p.settle(0, true);
+        assert!((paid - cost - 2.0).abs() < 1e-9 && (p.cash - 4.0).abs() < 1e-9);
     }
 
     #[test]
@@ -171,6 +180,8 @@ mod tests {
         let mut p = Paper::new(100.0, 0.07);
         let f = p.buy(1, 0, Outcome::Up, &book(), 5.0, 0.50).unwrap();
         assert!((f.fee - 0.07 * 5.0 * 0.25).abs() < 1e-9);
-        assert!((p.settle(0, false) + 2.5 + f.fee).abs() < 1e-9); // lost it all
+        let (paid, cost) = p.settle(0, false);
+        assert!(paid == 0.0 && (cost - 2.5 - f.fee).abs() < 1e-9); // lost it all
+        assert_eq!(p.held(0, Outcome::Up), 5.0);
     }
 }

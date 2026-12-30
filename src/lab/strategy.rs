@@ -40,13 +40,22 @@ pub struct View {
     pub p_up: f64,
     pub up: Quote,
     pub down: Quote,
-    /// Shares held this window, and paper cash left.
+    /// Shares bought this window.
     pub held_up: f64,
     pub held_down: f64,
+    /// Shares ordered and not yet filled: takers on the way, and resting
+    /// bids (including ones whose cancel has not arrived).
+    pub coming_up: f64,
+    pub coming_down: f64,
+    /// Paper cash not reserved for an unfilled order.
     pub cash: f64,
 }
 
 /// "Buy up to `shares` of `outcome`, paying at most `limit` per share."
+///
+/// The simulator may shrink or skip an order: shares held plus shares coming
+/// never exceed `max_shares`, and unfilled orders reserve cash for their
+/// worst price.
 ///
 /// - Taker (`maker: false`): immediate-or-cancel. Whatever can't fill
 ///   right away against the book is dropped. Pays the taker fee.
@@ -94,7 +103,7 @@ struct AlwaysUp {
 
 impl Strategy for AlwaysUp {
     fn decide(&mut self, v: &View) -> Vec<Intent> {
-        if v.held_up > 0.0 || v.up.ask.is_none() {
+        if v.held_up + v.coming_up > 0.0 || v.up.ask.is_none() {
             return Vec::new();
         }
         vec![Intent { outcome: Outcome::Up, shares: self.shares, limit: 0.99, maker: false }]
@@ -119,11 +128,12 @@ impl Strategy for FairValueTaker {
             return Vec::new();
         }
         let mut out = Vec::new();
-        for (outcome, fair, quote, held) in
-            [(Outcome::Up, v.p_up, v.up, v.held_up), (Outcome::Down, 1.0 - v.p_up, v.down, v.held_down)]
-        {
+        for (outcome, fair, quote, taken) in [
+            (Outcome::Up, v.p_up, v.up, v.held_up + v.coming_up),
+            (Outcome::Down, 1.0 - v.p_up, v.down, v.held_down + v.coming_down),
+        ] {
             let Some(ask) = quote.ask else { continue };
-            let room = c.max_shares - held;
+            let room = c.max_shares - taken;
             if fair - ask >= c.edge && room > 0.0 {
                 // Pay up to fair - edge: never more than we think it's worth.
                 out.push(Intent { outcome, shares: c.shares.min(room), limit: fair - c.edge, maker: false });
@@ -161,6 +171,9 @@ impl Strategy for FairValueMaker {
         {
             let (Some(bid), Some(ask)) = (quote.bid, quote.ask) else { continue };
             let price = ((bid + 0.01) * 100.0).round() / 100.0;
+            // Not `coming`: this decision replaces the resting bid. The old one
+            // can still fill until its cancel arrives, so the simulator trims
+            // the replacement (and counts it in `trimmed_shares`).
             let room = c.max_shares - held;
             if price < ask - 1e-9 && fair - price >= c.edge && room > 0.0 {
                 out.push(Intent { outcome, shares: c.shares.min(room), limit: price, maker: true });
