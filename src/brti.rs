@@ -49,19 +49,11 @@ pub fn record(args: &[String]) -> Result<(), Error> {
         for (name, id, path, params) in feeds {
             let creds = &creds;
             handles.push(scope.spawn(move || -> Result<(), Error> {
-                let file = Path::new(dir).join(format!("{name}.log"));
-                let mut log = EventLog::create(file.to_str().ok_or("invalid path")?)?;
-                log.write(
-                    id,
-                    "start",
-                    json!({"version":1,"feed":name,"ticker":ticker,"seconds":duration,"path":path}),
-                )?;
-                let result = listen(creds, &mut log, id, path, params, end);
-                if let Err(e) = &result {
-                    eprintln!("{name}: {e}");
-                }
-                log.write(id, "capture_end", json!({"ok":result.is_ok()}))?;
-                result
+                let start = json!({"version":1,"feed":name,"ticker":ticker,"seconds":duration,"path":path});
+                capture(Path::new(dir), name, id, start, |log| {
+                    listen(creds, log, id, path, params, end)
+                })
+                .inspect_err(|e| eprintln!("{name}: {e}"))
             }));
         }
         let mut ok = true;
@@ -73,6 +65,28 @@ pub fn record(args: &[String]) -> Result<(), Error> {
         }
         Ok(())
     })
+}
+/// One feed's file, from `start` to a finished gzip trailer. A reader that
+/// fails is recorded as `ok: false`. If the file itself cannot be completed the
+/// capture fails too, and the offline reader rejects what was left behind.
+fn capture(
+    dir: &Path,
+    name: &str,
+    id: u64,
+    start: Value,
+    read: impl FnOnce(&mut EventLog) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let file = dir.join(format!("{name}.log.gz"));
+    let mut log = EventLog::create(file.to_str().ok_or("invalid path")?)?;
+    log.write(id, "start", start)?;
+    let result = read(&mut log);
+    log.write(id, "capture_end", json!({"ok":result.is_ok()}))
+        .and_then(|()| log.finish())
+        .map_err(|e| match &result {
+            Ok(()) => format!("could not finish {}: {e}", file.display()),
+            Err(read) => format!("{read}; also could not finish {}: {e}", file.display()),
+        })?;
+    result
 }
 fn listen(
     creds: &Credentials,
@@ -136,4 +150,52 @@ fn listen(
         return Err("no expected market data".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs::File, io::Read, path::PathBuf};
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("hft-brti-{name}-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_finished_capture_is_complete_gzip_ending_in_capture_end() {
+        let dir = scratch("ok");
+        capture(&dir, "book", 1, json!({"version":1}), |log| {
+            Ok(log.write(1, "ws_in", json!("{}"))?)
+        })
+        .unwrap();
+        let file = dir.join("book.log.gz");
+        let test = std::process::Command::new("gzip").arg("-t").arg(&file).status().unwrap();
+        assert!(test.success());
+        let mut text = String::new();
+        flate2::read::GzDecoder::new(File::open(file).unwrap()).read_to_string(&mut text).unwrap();
+        let events: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[2]["kind"], "capture_end");
+        assert_eq!(events[2]["data"]["ok"], true);
+        assert!(events.iter().all(|e| e.get("lab_seq").is_none()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_trailer_that_cannot_be_written_fails_the_capture() {
+        let dir = scratch("full");
+        let error = capture(&dir, "book", 1, json!({"version":1}), |log| {
+            log.fill_disk();
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("could not finish"), "{error}");
+        // What reached the real file has no trailer, so it cannot look complete.
+        let file = File::open(dir.join("book.log.gz")).unwrap();
+        assert!(flate2::read::GzDecoder::new(file).read_to_end(&mut Vec::new()).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
