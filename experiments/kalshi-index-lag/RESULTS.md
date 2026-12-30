@@ -26,8 +26,8 @@ following second. Quant found all 2,600 test events had such a trade, with a
 median delay of 276 ms and a 95th percentile of 425 ms. Conditioning on
 someone else's trade can select unusual liquidity. It guarantees neither a
 fill nor a bound on achievable profit. Markout compares that entry with
-average trade prices 9–11 seconds later, shortened near close for 13 test
-events. The side-balanced check used 2,591 test entries with both sides
+average trade prices 9–11 seconds later. For 13 test events near close,
+the scoring window shifted to the last two seconds before close. The side-balanced check used 2,591 test entries with both sides
 present and returned −0.827 [−1.454, −0.311] cents after fees.
 
 ## Timing and placebo
