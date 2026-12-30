@@ -159,7 +159,7 @@ Reject unsupported contracts rather than guessing their mechanics.
 Dependencies: P-02; authoritative rule verification remains required.
 
 ### P-04 — Correct paper ledger and pending exposure (M)
-P-04a [settlement timing and pending orders](tickets/P-04a-ledger.md) written; blocked on P-03a.
+P-04a [settlement timing and pending orders](tickets/P-04a-ledger.md) assigned 2026-12-30.
 
 Evidence: settlement happens only in `finish`; a long run cannot reuse payouts
 as outcomes arrive. Strategy capacity considers holdings without pending orders,
