@@ -46,7 +46,8 @@ other value is an error when the config is loaded.
   Shares used up by `ahead` are not available to our other orders from that same trade.
 - An offer that stays in the book must not reduce `ahead` again at every message. Count
   only offered shares not counted before, with P-05a's refresh rule: when the crossing
-  size falls to `s`, `counted = min(counted, s)`. - Offered shares used by `ahead` were bought by somebody else in this scenario, but the
+  size falls to `s`, `counted = min(counted, s)`.
+- Offered shares used by `ahead` were bought by somebody else in this scenario, but the
   recording still shows them. Do not mark them as taken by us.
 
 **Both cases**
