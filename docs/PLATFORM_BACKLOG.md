@@ -142,6 +142,7 @@ export sink fails the run; malformed input produces visible counts and status.
 Dependencies: none.
 
 ### P-03 — Explicit contract, fee, and outcome assumptions (M)
+P-03a [separate official and estimated results](tickets/P-03a-outcomes.md) assigned 2026-12-30.
 
 Evidence: `avg60` is described as the actual rule based on proxy matching; fee
 rates are global defaults; `Window::result` falls back to a proxy outcome.
@@ -158,6 +159,7 @@ Reject unsupported contracts rather than guessing their mechanics.
 Dependencies: P-02; authoritative rule verification remains required.
 
 ### P-04 — Correct paper ledger and pending exposure (M)
+P-04a [settlement timing and pending orders](tickets/P-04a-ledger.md) written; blocked on P-03a.
 
 Evidence: settlement happens only in `finish`; a long run cannot reuse payouts
 as outcomes arrive. Strategy capacity considers holdings without pending orders,
@@ -266,6 +268,7 @@ from this mode. Health state, pending exposure, and run status are visible.
 Dependencies: P-01–P-09 and P-11.
 
 ### P-11 — Process lifecycle and recorder supervision (M)
+P-11a [clean stop on SIGTERM and SIGHUP](tickets/P-11a-shutdown-signals.md) assigned 2026-12-30.
 
 Evidence: the core spawns the reactor without joining it; a stopped writer can
 leave the reader following forever. Shutdown uses a fixed sleep. Recorder errors
