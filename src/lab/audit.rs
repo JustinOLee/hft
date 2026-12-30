@@ -52,7 +52,7 @@ pub(super) fn run(dir: &str, mut cfg: Config, allow_incomplete: bool) -> Result<
         "checkout_revision": git(&["rev-parse", "HEAD"]),
         "checkout_dirty": git(&["status", "--porcelain"]).map(|s| !s.is_empty()),
         "binary_sha256": binary,
-        "config": cfg, "sources": files,
+        "config": cfg, "sources": files, "maker_queue": report.maker_queue,
         "clock": "local event time, unix ns",
         "replay_cutoff_ns": events.cutoff_ns,
         "integrity": if events.cutoff_ns.is_some() { "incomplete" } else if legacy { "legacy_unverified" } else { "sequenced" },

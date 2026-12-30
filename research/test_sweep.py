@@ -83,6 +83,27 @@ class SweepTest(unittest.TestCase):
         self.assertEqual(command[1:4], ["lab", "backtest", "--allow-incomplete"])
         self.assertTrue(out.startswith("INCOMPLETE: replay stopped at 5 ns\n"), out)
 
+    def test_every_maker_setting_is_shown_both_ways(self):
+        names = [f"{i:03d}{half}" for i in range(48) for half in ("tr", "te")]
+        # Rows as printed, with the queue label last; 48 settings, then the note.
+        table = "\n".join([HEADER, *[row(n, f"+{int(n[:3])}.00", 0, 0, "-", "-", "+0.00") + " maker_queue="
+                                     + ("front" if int(n[:3]) % 2 == 0 else "back") for n in names],
+                           "", "maker results with maker_queue=front assume first place in line"])
+        _, out, _, status = self.run_sweep(0, table, flags=["--grid", "maker"])
+        self.assertIsNone(status)
+        lines = [l for l in out.splitlines() if l.startswith("M ")]
+        self.assertEqual(len(lines), 48)
+        for i, line in enumerate(lines):
+            queue = "front" if i % 2 == 0 else "back"
+            self.assertIn(f" queue={queue} ", line)
+            self.assertIn(f"+{i}.00", line.split())
+        # Each pair is one setting, run both ways.
+        self.assertEqual(lines[0].split("queue=")[0], lines[1].split("queue=")[0])
+        self.assertEqual({c.get("maker_queue") for c in sweep.grids("taker")}, {None})
+        for c in sweep.grids("source"):
+            self.assertEqual("maker_queue" in c, c["strategy"] == "fair_value_maker")
+
+
 
 if __name__ == "__main__":
     unittest.main()

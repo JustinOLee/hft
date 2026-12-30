@@ -5,6 +5,9 @@ session's windows) and a TEST copy (second half), runs them all in ONE
 backtest pass, and prints them side by side. Pick settings by the train
 column; believe only the test column.
 
+Maker settings run twice, "queue=front" (first in line, hopeful) and
+"queue=back" (last, cautious); the truth is likely between the two.
+
 P&L columns count official results only. "est" is the separate P&L of markets
 settled by the lab's own price estimate; don't add the two together.
 
@@ -53,7 +56,10 @@ def grids(which):
             for src in ("coinbase", "kraken", "mean"):
                 for model in ("avg60", "point"):
                     g.append({"strategy": strat, "edge": edge, "spot_source": src, "model": model})
-    return g
+    # Every maker setting is run first and last in line: hopeful and cautious.
+    return [dict(c, **q) for c in g
+            for q in ([{"maker_queue": "front"}, {"maker_queue": "back"}]
+                      if c["strategy"] == "fair_value_maker" else [{}])]
 
 
 def label(c):
@@ -61,7 +67,7 @@ def label(c):
     parts = [short.get(c["strategy"], c["strategy"])]
     for k, v in c.items():
         if k != "strategy":
-            parts.append(f"{k.replace('_ms','').replace('spot_source','src')}={v}")
+            parts.append(f"{k.replace('_ms','').replace('spot_source','src').replace('maker_queue','queue')}={v}")
     return " ".join(parts)
 
 
