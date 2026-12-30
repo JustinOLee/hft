@@ -29,7 +29,7 @@ Example: 50 shares are bid at 40c when our bid for 10 arrives at 40c. A seller s
 
 ## Required behaviour
 
-New lever `maker_queue`: `"front"` (default, exactly today's results) or `"back"`. Any
+New lever `maker_queue`: `"front"` (default, today's place in line) or `"back"`. Any
 other value is an error when the config is loaded.
 
 **`"back"`: everyone we can see is ahead of us.**
@@ -46,13 +46,14 @@ other value is an error when the config is loaded.
   Shares used up by `ahead` are not available to our other orders from that same trade.
 - An offer that stays in the book must not reduce `ahead` again at every message. Count
   only offered shares not counted before, with P-05a's refresh rule: when the crossing
-  size falls to `s`, `counted = min(counted, s)`. A bid that is not completely filled by
-  a cross stays in line in `"back"`. In `"front"`, keep today's rule that a cross ends it.
-- Offered shares used by `ahead` were bought by somebody else in this scenario, but the
+  size falls to `s`, `counted = min(counted, s)`. - Offered shares used by `ahead` were bought by somebody else in this scenario, but the
   recording still shows them. Do not mark them as taken by us.
 
 **Both cases**
 
+- A cross no longer ends a resting order: after a partial fill the rest stays in line.
+  The old rule prevented a second fill from the same offer, which P-05a now does.
+  (Changed 2026-12-30: with the old rule, `back` could fill more than `front`.)
 - Append `maker_queue=front` or `maker_queue=back` to the result row and the audit, for
   every config. Keep every existing column and field.
 - When any maker config runs as `"front"`, the backtest prints one line, away from the
@@ -80,11 +81,11 @@ other value is an error when the config is loaded.
 | AC6 | Others cancel; others join; our quote is replaced at the same price | `ahead` unchanged; unchanged; starts again |
 | AC7 | Two of our bids and one trade; an Up and a Down bid and one trade | No share counted twice. Hand-computed |
 | AC8 | Taker strategies, both settings | Identical results |
-| AC9 | Every config in `lab/configs` with `front`; `lab/demo`; `tests/` | Results unchanged except the new field and note |
+| AC9 | Every config in `lab/configs` with `front`; `lab/demo`; `tests/` | Results unchanged except the new field, the note, and orders partly filled by a cross |
 | AC10 | Seeded random sessions | back never fills an order more, or earlier, than front does **for the same order and the same history**; P-04a identities hold; harmless extra events change nothing |
 | AC11 | A bad value; two identical runs; `sweep.py` with fake output | Clear error; identical; both cases shown |
 
-For AC10, compare orders with a strategy whose decisions do not depend on fills;
+For AC10, include strict sessions with one live order at a time. Otherwise compare orders with a strategy whose decisions do not depend on fills;
 otherwise the two runs drift apart for good reasons. Work out expected values by hand.
 AC1 and AC2 must be shown to give the front result on the starting commit.
 
