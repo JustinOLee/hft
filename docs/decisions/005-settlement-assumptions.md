@@ -15,7 +15,7 @@ and never carry it over to another venue.
 | Market | Working assumption | Evidence |
 | --- | --- | --- |
 | Polymarket BTC five-minute | Average of the last minute against the average of the minute before the start | 95.0% of about 8,600 results, using Coinbase prices as a stand-in |
-| Kalshi KXBTC15M final value | Mean of 60 whole-second BRTI values in `[close − 60 s, close)` | 7 of 7 to the cent on `main`; 33 more reported in PR #2 |
+| Kalshi KXBTC15M final value | Mean of 60 whole-second BRTI values in `[close − 60 s, close)` | To the cent: 7 of 7, 33 more in PR #2, then 423 of 423 (KL-01) |
 
 Use official results where they exist. A result estimated from other prices must be
 labelled and kept out of headline profit. The lab does this since P-03a. If official

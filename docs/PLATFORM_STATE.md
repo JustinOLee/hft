@@ -14,8 +14,8 @@ work, and [ARCHITECTURE.md](ARCHITECTURE.md) explains the code.
 
 **Trustworthy replay:** the same recording gives the same result, with gaps and
 assumptions visible. Input checks, separate result types, and the paper ledger are
-in place. Next: realistic fills (P-05), the rest of P-03, and Kalshi captures near
-the strike.
+in place. Next: realistic fills (P-05) and the rest of P-03.
+KL-01 recommends shelving the tested taker rule under its fee assumption.
 
 No trading strategy has shown an edge after fees. That is a valid result, not a
 defect to fix ([research journal](RESEARCH.md)).
@@ -33,7 +33,7 @@ defect to fix ([research journal](RESEARCH.md)).
 | Stopping a recording with Ctrl-C | Works | 15-minute live recording on 2026-12-30, plus tests |
 | Finishing a recording when the VM stops or the terminal closes | Works offline | Tests send real signals to fake feeds; not tried on a real VM stop |
 | Replaying a cut-off recording | Works with `--allow-incomplete` | [Recovery rules](tickets/P-06-integrity.md#prefix-recovery) |
-| BRTI and Kalshi book recorder | One live pilot; compression and the dead-connection check are tested offline only | [Method and results](../experiments/kalshi-binary-feed/BRTI.md) |
+| BRTI and Kalshi book recorder | Works; live five-minute captures on 2026-12-30 passed every check. The dead-connection failure itself is tested offline only | [Method and results](../experiments/kalshi-binary-feed/BRTI.md) |
 | Offline demo | Works | [README](../README.md) |
 | Live paper trading | Not built | P-10 |
 | Kalshi settlement index (BRTI) | Readable with `hft get` | [E-01a results](../experiments/kalshi-binary-feed/E-01a-results.md): 7 of 7 settlements matched to the cent |
@@ -55,11 +55,13 @@ offline and use synthetic data.
 
 - **Settlement value:** Kalshi's final KXBTC15M value matched the mean of 60
   whole-second BRTI values in `[close − 60 s, close)`: 7 of 7 markets,
-  then 32 more plus one live market. Quantitative Research has not
-  reproduced those 32, and exact rounding and tie rules are unconfirmed.
-- **Whether Kalshi prices lag BRTI: unknown.** The only pilot had no usable
-  two-sided quotes in its final minute (0 of 58 pairs), and its recordings were
-  deleted.
+  then 32 more plus one live market. Quant independently checked 423
+  further matches in KL-01. Exact rounding and tie rules remain unconfirmed.
+- **KL-01 index lag.** The held-out markout for the tested 250 ms minimum
+  delay was −0.82 cents per contract after the assumed fee. The gross
+  result was inconclusive. Quant reproduced the test output. The observed
+  correlation peak cannot establish an executable lead. See the
+  [reviewed evidence and limitations](../experiments/kalshi-index-lag/RESULTS.md).
 - **Old backtests:** results in RESEARCH.md predate the current input checks,
   official-only profit, and early payouts. Rerun the baseline before comparing new numbers with them.
 - **Real recordings:** strict replay accepted all 360,000 events of a 15-minute
@@ -71,8 +73,6 @@ offline and use synthetic data.
 | Need | Blocks | Owner |
 | --- | --- | --- |
 | Retention plan for recordings | New BRTI and book collection | Platform and Quantitative Research |
-| Quote-age rule: results now appear with no limit and at 1 s; the final rule is not chosen | A fair lag study | Quantitative Research |
-| Late messages: a stall under 15 s or steady delay can look like price lag | A fair lag study | Platform; compare Kalshi timestamps with ours |
 | Recordings s1–s3 are not in the repository | Reanalysis; confirm they still exist | User |
 
 QR-001 (which index samples enter settlement) is open on `codex/qr-001`.

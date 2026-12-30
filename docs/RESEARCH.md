@@ -216,6 +216,18 @@ the real index.
 
 ---
 
+### Update (2026-12-30): does Kalshi's price lag the index?
+
+KL-01 found a correlation peak with trade prices 100 ms earlier than the
+modeled probability on the tested grid. That timing alone cannot establish
+an executable lead. At a minimum 250 ms delay the estimated held-out
+markout was +0.30 cents before fees and −0.82 cents after the assumed fee
+(95% interval −1.45 to −0.31). Quant reproduced the test output. See
+[the results](../experiments/kalshi-index-lag/RESULTS.md) for the decision
+rule, fee sensitivity and conditional entry assumptions.
+
+---
+
 ## Experiments on live recordings
 
 Recordings have every book change and Coinbase tick, so timing questions
