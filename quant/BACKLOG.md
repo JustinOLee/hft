@@ -1,5 +1,7 @@
 # Quantitative Research sprint plan · 2026-12-31
 
+> **2026-12-31:** the [current sprint plan](../docs/SPRINT_VISION.md) changes priorities here and replaces earlier approval labels.
+
 ## Claude handoff approval — PENDING APPROVAL
 
 The user owns the decision to include the three proposed Claude handoffs
@@ -127,9 +129,7 @@ Codex Quant owns independent review, pushes, PRs and integration checks.
   needs read-only access to three pinned JSON files and 144 verified compressed
   index hours. The existing local copy suffices if verified. A real restore
   requires separate coordination if it becomes unavailable. No trades needed.
-  Platform plans explicit Quant unittest commands in P-07d after #9. The current
-  [workflow](../.github/workflows/tests.yml) discovers Python tests under
-  `research/` only. Manual checks remain necessary.
+  `scripts/test_python.sh` (P-07d) finds and runs the Quant tests in CI.
 - **QR-005 quote availability → QR-006 incremental value.** Inventory existing
   paired BRTI and KXBTC15M book captures first. Require synchronized receipt
   clocks, sequence and gap flags, bid/ask sizes, quote age, coverage by time

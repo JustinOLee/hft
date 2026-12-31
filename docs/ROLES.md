@@ -1,5 +1,20 @@
 # Roles and handoffs
 
+**From 2026-12-31** the Claude project manager (PM) runs the sprint for all three departments: priorities, tickets, assignments, review and
+integration. The user asked for this and still decides money, live trading, new recordings and outside access. The departments remain
+three different questions to ask of any piece of work. Codex managers review when available. See the [sprint plan](SPRINT_VISION.md).
+
+## Prior Art
+
+**Before building, find out who already tried.** The PM owns this. For any new module, tool, format or study:
+
+1. Spend up to 15 minutes looking in our repository, the standard library, current dependencies and two differently worded searches.
+2. Name the best candidate, with its licence, last release and the file or test that was read.
+3. Decide: ADOPT, BORROW (what), or BUILD (for learning, or because nothing fits).
+4. For a study, look for someone who already ran it, including failures.
+
+"Nothing found" is a valid answer. A README is a claim, not evidence. Finding a project gives no permission to install or run it.
+
 The three managers report directly to the user. Each manages priorities,
 assignments, review, and delivery within their area. The user sets the overall
 direction, resolves competing priorities across teams, and decides whether to

@@ -1,16 +1,13 @@
 # P-08b — Make every sweep account for every requested result
 
-**Claude handoff approval — BLOCKED**
+**Approved** in the [sprint plan](../SPRINT_VISION.md). The PM reviews and merges.
 
-Platform must accept P-08a schema v1 and provide the integrated SHA,
-example output and matching binary before releasing the Python migration.
-Unassigned. No permission to start or merge. Platform records those decisions separately.
+P1 · Python CLI, Sonnet · Branch `claude/p08b-sweep-json` · After P-08a.
 
-P1 · BLOCKED until [P-08a](P-08a-backtest-json.md) schema v1 and binary
-are integrated and reviewed. Python CLI specialist, Sonnet, proposed
-`claude/p08b-sweep-json`. Platform Engineering owns [assignment](../TICKETS.md)
-and review. Reference main `9d0052c`. Use the integrated P-08a SHA supplied
-at launch and the [sprint handoff](../PLATFORM_SPRINT.md#worker-handoff).
+**Prior art:** none needed. This replaces our own text parsing.
+
+The retained session has no planned end, so `sweep.py` needs `--hours` for it, and its test half has no official result.
+Prove this ticket on synthetic sessions.
 
 ## Problem and scope
 
