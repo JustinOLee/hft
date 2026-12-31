@@ -1,5 +1,11 @@
 # P-11d — Bound the lab WebSocket upgrade wait
 
+**Claude handoff approval — PENDING APPROVAL**
+
+The user has requested planning only. The user decides whether to hand
+the lab WebSocket upgrade deadline to Claude. Independent stretch work once a worker slot is free.
+Unassigned. No permission to start or merge. Platform records those decisions separately.
+
 P1 · READY · Rust networking specialist, Opus recommended for deadline and
 buffer ownership. Proposed `claude/p11d-lab-upgrade`. Platform Engineering
 owns [assignment](../TICKETS.md) and review. Baseline `9d0052c`, target main.

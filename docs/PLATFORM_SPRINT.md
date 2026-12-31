@@ -1,5 +1,13 @@
 # Platform sprint plan · 2026-12-31
 
+**Claude handoff approval — PENDING APPROVAL**
+
+The user requested planning only. P-05d, P-06b, P-07c and P-11d are
+ready for a handoff decision by the user. P-08a, P-08b, P-06c and P-07d
+are **BLOCKED** on the prerequisites in their tickets. No assignment,
+start or merge is authorized by this plan. Prior approvals for PR #10
+remain specific to that work. The user decides on a future merge to main.
+
 [Backlog](PLATFORM_BACKLOG.md) · [Current state](PLATFORM_STATE.md) · [Assignment registry](TICKETS.md)
 
 Planning baseline `main` at `9d0052c`. No workers assigned. Platform owns
@@ -68,7 +76,9 @@ dependency on a successful trading result.
 ## Cross-team decisions
 
 - At intake [#9](https://github.com/JustinOLee/hft/pull/9) was the sole
-  open PR. Quant reviewed `2cbf724`. GitHub reported mergeable and no
+  open PR. [#11](https://github.com/JustinOLee/hft/pull/11) now carries the
+  Quant planning documents. Neither has been merged by this plan. Quant reviewed #9 at
+  `2cbf724`. GitHub reported mergeable and no
   checks on that head. Quant owns reconciliation of stale ticket wording,
   combined verification including `python3 -B -m unittest quant.qr001.test_replicate`
   after overlaying #9, and the integration decision with the user.
@@ -77,18 +87,23 @@ dependency on a successful trading result.
   independently. QR-004b needs #9, all three stages, a frozen protocol and
   checked inputs. Quant needs the three pinned JSON files and 144 index
   hashes for that stage. It needs neither trade files nor a new restore if
-  those inputs verify. Stop on mismatch. See the [Quant plan](https://github.com/JustinOLee/hft/blob/8b885dca1d73c9fee03eb7e12d9628870d45484d/quant/BACKLOG.md).
+  those inputs verify. Stop on mismatch. See the [Quant plan](https://github.com/JustinOLee/hft/blob/da087f6e885924b5732b61963841681ee462b688/quant/BACKLOG.md).
   The historical export lacks receipt and revision history.
   A byte match cannot turn it into live execution evidence.
-- The user decides whether to prioritize independent private storage and
-  who has custody, for how long and at what cost. Until then build the local
-  verifier only. Do not start another collection or delete existing data.
+- The user decides who holds a second private copy, the retention period
+  and cost limit. The synthetic verifier can proceed independently after
+  assignment and a start instruction. Preserve all existing data.
 - Defer fee-sensitive historical comparisons until Quant supplies the
   applicable evidence. Defer exact money conversion until precision and
   rounding policy are agreed. Keep the tested KL-01 rule shelved.
   No new paid access, data acquisition, live paper runner or funded trial.
 
 ## Worker handoff
+
+**Claude handoff approval — PENDING APPROVAL** for the proposed first wave.
+The user owns the decision. Use the ticket-specific status before any launch.
+Record the approver, scope and decision reference if approved. Record who
+assigns the checkout and who authorizes the start separately. Platform owns assignment and review. The user decides on a merge to main.
 
 These instructions apply to every Platform ticket in this plan.
 

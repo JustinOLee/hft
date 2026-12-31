@@ -1,5 +1,11 @@
 # P-05d — Measure resting bids lost during data gaps
 
+**Claude handoff approval — PENDING APPROVAL**
+
+The user has requested planning only. The user decides whether to hand
+the measurement of lost maker exposure to Claude. First wave, independent of storage and core replay.
+Unassigned. No permission to start or merge. Platform records those decisions separately.
+
 P0 · READY · Rust simulation specialist, Sonnet · Proposed `claude/p05d-gap-exposure`.
 Platform Engineering manages the [registry](../TICKETS.md) and reviews the diff.
 Quant independently checks interpretation before research use. Target main,

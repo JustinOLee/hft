@@ -1,5 +1,11 @@
 # Platform capabilities and development backlog
 
+**Claude handoff approval — PENDING APPROVAL**
+
+The user owns the next-sprint handoff decision. See the
+[sprint plan](PLATFORM_SPRINT.md) for the four ready and four blocked
+stages. No new assignment, start or merge is authorized.
+
 Baseline main `9d0052c`, 2026-12-31. Platform Engineering owns prioritization,
 review and integration. See the [sprint plan](PLATFORM_SPRINT.md) for the
 dispatch order, the [registry](TICKETS.md) for assignment status and
@@ -194,9 +200,9 @@ Freeze tuning choices before fresh evaluation. Include zero-trade/zero-P&L windo
 estimate uncertainty by suitable market/day blocks rather than treating every
 tick as an independent sample. Make baseline choice specific to the hypothesis.
 
-Acceptance requires that an experiment can be rerun from its manifest; train/validation/test roles
-and all tried configurations are recorded; repeated tuning does not silently
-reuse the final holdout. Sparse/no-result cases are explicit. Lead-lag analyses
+For acceptance, reproduce the experiment from its manifest, record all
+configurations and train/validation/test roles, and prevent silent reuse
+of the final holdout. Sparse/no-result cases are explicit. Lead-lag analyses
 exclude cross-market discontinuities and gaps instead of forward-filling forever.
 Dependencies: P-03–P-06 for the complete run artifact.
 
@@ -209,8 +215,9 @@ risk checks, execution, and reporting; migrate one existing strategy incremental
 Remove mandatory BTC probability/reference fields from generic decision eligibility.
 Allow observation-only studies without invented orders or a forecasting model.
 
-Acceptance requires that the existing fair-value example and one model-free book measurement use
-the same runner; adding a strategy requires no edits to feed/account/report code.
+For acceptance, run the existing fair-value example and one model-free book
+measurement through the same runner. Adding a strategy should require no
+edits to feed, account or report code.
 Explicit adapter capability checks reject unsupported order types. Golden replay
 fixtures protect behavior during refactoring; no universal venue abstraction upfront.
 Dependencies: P-04–P-08. Prototype interfaces with two actual use cases first.
@@ -222,8 +229,8 @@ Define ordering across feeds, timer generation, late-event policy, bounded buffe
 and reconnect behavior. Persist the exact consumed sequence for offline replay;
 do not assume an offline timestamp merge reproduces an online arrival sequence.
 
-Acceptance requires that a captured paper session reproduces decisions and ledger offline, including
-a forced feed interruption. No credentials or broker order client are reachable
+For acceptance, reproduce a captured paper session’s decisions and ledger
+offline, including a forced feed interruption. No credentials or broker order client are reachable
 from this mode. Health state, pending exposure, and run status are visible.
 Dependencies: P-01–P-09 and P-11.
 
@@ -240,9 +247,10 @@ shutdown/flush/join, and report completion versus degraded/incomplete sessions.
 Monitor usable market updates separately from socket heartbeats. Bound retained
 windows/fills or stream them to result storage for long runs.
 
-Acceptance requires that injected worker failure, disk failure, stop request, and prolonged silence
-terminate or degrade explicitly without a hung process. Logs finalize when possible;
-memory/queue size stays bounded in a sustained synthetic run.
+For acceptance, inject worker failure, disk failure, a stop request and
+prolonged silence. Each case must stop or report degradation without a
+hang. Finalize logs when possible. Demonstrate bounded memory and queue
+size in a sustained synthetic run.
 Dependencies: P-02, P-06; integrate before P-10 completion.
 
 ## P2 — extend and inspect

@@ -1,5 +1,11 @@
 # P-06b — Verify a retained KL-01 dataset without downloading it again
 
+**Claude handoff approval — PENDING APPROVAL**
+
+The user has requested planning only. The user decides whether to hand
+the synthetic inventory verifier to Claude. First wave, independent of storage access and PR #9.
+Unassigned. No permission to start or merge. Platform records those decisions separately.
+
 P0 · READY · Python data integrity specialist, Sonnet · Proposed
 `claude/p06b-retention`. Platform Engineering owns [assignment](../TICKETS.md)
 and review. Quant checks coverage. Target main at code baseline `9d0052c`.

@@ -1,5 +1,11 @@
 # P-08a — Give a sweep one versioned backtest result
 
+**Claude handoff approval — BLOCKED**
+
+Platform must integrate P-05d, review the exclusion fields with Quant
+and supply the exact integrated revision before releasing the JSON contract.
+Unassigned. No permission to start or merge. Platform records those decisions separately.
+
 P1 · BLOCKED by [P-05d](P-05d-gap-exposure.md) until Platform accepts the
 new exclusion fields and publishes an integrated SHA. Rust reporting
 specialist, Sonnet. Proposed `claude/p08a-backtest-json`, target main.

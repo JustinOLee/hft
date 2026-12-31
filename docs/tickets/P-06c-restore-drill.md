@@ -1,5 +1,13 @@
 # P-06c — Verify one independently restored KL-01 copy
 
+**Claude handoff approval — BLOCKED**
+
+Platform must integrate P-06b. The user or storage owner must approve
+private custody and provide an independently restored copy through an
+authorized operator. Quant must confirm the input pins. No storage access
+or Claude assignment is approved.
+Unassigned. No permission to start or merge. Platform records those decisions separately.
+
 P0 · BLOCKED · Platform operations specialist with Codex Platform review and
 Quant witness. Proposed `claude/p06c-restore-drill`. Reference main `9d0052c`.
 [Registry](../TICKETS.md) · [Sprint handoff](../PLATFORM_SPRINT.md#worker-handoff).
@@ -33,7 +41,9 @@ No changes to permissions, cloud resources, deletion, new fetches or scoring.
 | 3 | Quant compares the three metadata SHA-256 values independently | Match all pins and document the nine missing market records. A restored normalized export still lacks raw replies, rules, revisions and receipt timestamps. |
 | 4 | Exercise a mismatch on a separate synthetic copy | A changed file fails. Any real mismatch halts use, preserves both copies and goes to Platform and Quant. |
 
-Return pass/fail per check, rerun command, totals and scope limits. Keep paths,
+Return pass/fail per check, rerun command, totals and scope limits.
+This drill covers the complete normalized export. QR-004b alone needs
+only the three pinned metadata files and the 144 verified index files. Keep paths,
 account details and private artifacts out of Git. This drill can establish
 recoverability of that export only. Future collection requires a separate
 retention plan and authorization.

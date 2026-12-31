@@ -10,6 +10,13 @@ specific enough for someone who has never seen the manager's chat.
 ```markdown
 # <ID> — <observable outcome> / <stage>
 
+**Claude handoff approval — <APPROVED / PENDING APPROVAL / BLOCKED>**
+
+<If approved, name approver, scope and where the decision is recorded.
+Otherwise name the required decision or prerequisite and owner.>
+Readiness: <status> · Assignment: <worker or unassigned>
+Start: <authorization and reference or pending> · Merge: <separate decision>
+
 Manager and specialist role:
 Registry ID and link to docs/TICKETS.md:
 Dependencies already integrated:
@@ -51,7 +58,10 @@ Manager review findings and combined verification:
 
 ## Launch and review
 
-1. **Manager.** Register the assignment in [TICKETS.md](TICKETS.md).
+1. **Manager.** Put the Claude handoff status near the top of each plan,
+   ticket, handoff brief and launch message. Use one label, honor earlier
+   decisions within their scope and name unresolved dependencies. A ready
+   ticket alone grants no permission to start. Register the assignment in [TICKETS.md](TICKETS.md).
    Commit the ticket before branching or supply a pinned ticket
    revision separately. Create an isolated worktree and verify that the
    worker can access the ticket, fixtures and dependencies there. Identify
@@ -70,6 +80,11 @@ Manager review findings and combined verification:
 
 ### Example launch message
 
+> **Claude handoff approval — <status>**
+>
+> <Approver, scope and source, or missing decision and owner. Separately
+> record assignment, authority to start and merge status.>
+>
 > You own the replay implementation for <ID>, stage A. Work in <checkout>
 > on <branch> at <SHA>. Read AGENTS.md, local guidance, and <ticket path>.
 > Start with the listed regression fixture. Stay within the owned files and

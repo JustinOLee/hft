@@ -1,5 +1,11 @@
 # P-08b — Make every sweep account for every requested result
 
+**Claude handoff approval — BLOCKED**
+
+Platform must accept P-08a schema v1 and provide the integrated SHA,
+example output and matching binary before releasing the Python migration.
+Unassigned. No permission to start or merge. Platform records those decisions separately.
+
 P1 · BLOCKED until [P-08a](P-08a-backtest-json.md) schema v1 and binary
 are integrated and reviewed. Python CLI specialist, Sonnet, proposed
 `claude/p08b-sweep-json`. Platform Engineering owns [assignment](../TICKETS.md)

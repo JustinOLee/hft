@@ -1,5 +1,11 @@
 # P-07d — Execute integrated Quant tests explicitly in CI
 
+**Claude handoff approval — BLOCKED**
+
+Quant must integrate PR #9 and confirm the offline modules. Platform must
+pin the combined revision and review the workflow scope before release.
+Unassigned. No permission to start or merge. Platform records those decisions separately.
+
 P1 · BLOCKED until [PR #9](https://github.com/JustinOLee/hft/pull/9)
 lands and Quant confirms the module list. Build specialist, Sonnet, proposed
 `claude/p07d-quant-ci`. Reference main `9d0052c` includes P-07b.
@@ -9,7 +15,7 @@ integration. Follow the [handoff](../PLATFORM_SPRINT.md#worker-handoff).
 ## Scope and contract
 
 Read AGENTS.md, [P-07b](P-07b-ci.md), README test commands,
-`.github/workflows/tests.yml` and the [pinned Quant plan](https://github.com/JustinOLee/hft/blob/8b885dca1d73c9fee03eb7e12d9628870d45484d/quant/BACKLOG.md).
+`.github/workflows/tests.yml` and the [pinned Quant plan](https://github.com/JustinOLee/hft/blob/da087f6e885924b5732b61963841681ee462b688/quant/BACKLOG.md).
 The Python job searches only research/. The proposed Quant packages may
 lack package markers. Explicit module names avoid silent zero-test passes.
 

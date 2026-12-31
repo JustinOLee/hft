@@ -1,5 +1,11 @@
 # P-07c — Distinguish exact core replay from a matching prefix
 
+**Claude handoff approval — PENDING APPROVAL**
+
+The user has requested planning only. The user decides whether to hand
+the offline strict replay check to Claude. First wave in the core only, independent of the lab.
+Unassigned. No permission to start or merge. Platform records those decisions separately.
+
 P1 · READY · Rust CLI and replay specialist, Sonnet. Proposed
 `claude/p07c-strict-actions`, target main, baseline `9d0052c` including P-11b.
 Platform Engineering owns [assignment](../TICKETS.md) and review.
