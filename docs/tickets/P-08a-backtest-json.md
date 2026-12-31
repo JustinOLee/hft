@@ -2,13 +2,13 @@
 
 **Approved** in the [sprint plan](../SPRINT_VISION.md). The PM reviews and merges.
 
-P1 · Rust reporting, Sonnet · Branch `claude/p08a-backtest-json` · After P-05d, P-01b and P-05e.
+P1 · Rust reporting, Sonnet · Branch `claude/p08a-backtest-json` · After P-05d and P-01b.
 
 **Prior art:** outcometick fingerprints code, settings and data. BORROW later; our audit command already hashes inputs.
 
 **Changes to the contract below, 2026-12-31.** These win where they differ:
 
-- `exclusions` also holds `outdated_updates`, `sequence_gaps`, `unsequenced_updates` and `late_trades_skipped`, next to `order_drops`.
+- `exclusions` also holds `outdated_updates`, `sequence_gaps`, and `unsequenced_updates`, next to `order_drops`.
 - Each result includes the resolved `config`, as audit does.
 - A shared integrity helper in `src/lab/audit.rs` may be edited so both commands use one classification.
 - P-08c may add fields later. Consumers ignore unknown ones.
