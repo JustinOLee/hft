@@ -1,0 +1,9 @@
+[
+  {"note": "MADE UP SAMPLE", "id": 1, "type": "story", "time": 946782245,
+   "title": "Made up: replaying a feed &amp; its gaps", "url": "https://example.com/replay"},
+  {"note": "MADE UP SAMPLE", "id": 2, "type": "story", "time": 946782300,
+   "title": "Ask HN: a made up question"},
+  {"note": "MADE UP SAMPLE", "id": 3, "type": "job", "time": 946782400, "title": "Made up job"},
+  {"note": "MADE UP SAMPLE", "id": 4, "deleted": true},
+  null
+]
