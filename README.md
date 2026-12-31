@@ -56,6 +56,14 @@ resolution pays $10 on 10 shares costing $5 plus a $0.125 fee. The table
 rounds the $4.875 difference to +4.88. This is a check of replay arithmetic.
 All inputs, including the event labeled as an official result, are invented.
 
+To see why each order did or didn't fill, in plain words:
+
+```sh
+cargo run --locked --offline -- lab explain lab/demo lab/demo/config.json --market 1200
+```
+
+Add `--order 2 --predict` to see an order only up to the moment it is sent, and guess what happens next.
+
 See the [platform backlog](docs/PLATFORM_BACKLOG.md), [lab notes](docs/LAB.md)
 and [research notes](docs/RESEARCH.md) for capabilities and limitations.
 

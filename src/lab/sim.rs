@@ -111,7 +111,7 @@ struct Window {
 /// How much we know about how a market ended (the bool is "Up won").
 /// Money from these is never added together: see `Report`.
 #[derive(Clone, Copy)]
-enum Status {
+pub(super) enum Status {
     /// Every official result received says the same.
     Official(bool),
     /// Official results disagree. We never pick one, or fall back to a guess.
@@ -402,7 +402,6 @@ impl Sim {
     }
 
     /// Keep a record of every order (trace.rs). Call before the first event.
-    #[allow(dead_code)] // P-13a will use it
     pub fn record_orders(&mut self) {
         self.trace.start();
     }
@@ -1170,6 +1169,14 @@ impl Sim {
         if hundredths < to_cents(from) {
             self.trace.add(self.now, id, Did::Trimmed { hundredths, reason });
         }
+    }
+
+    /// Every announced market: start and end in unix seconds, and how it
+    /// stands. Ask after the replay, before `finish`.
+    pub(super) fn markets(&self) -> Vec<(u64, u64, Status)> {
+        self.windows.values().filter(|w| w.end != 0)
+            .map(|w| (w.start, w.end, w.status(self.avg_rule)))
+            .collect()
     }
 
     /// End of data: settle what is still open and score the forecasts.

@@ -5,8 +5,10 @@
 //!   hft lab backtest --json [--allow-incomplete] DIR CONFIG...   the same as JSON (results.rs)
 //!   hft lab export [--allow-incomplete] DIR CONFIG > out.csv     one CSV row per evaluation
 //!   hft lab audit [--allow-incomplete] DIR CONFIG   JSON manifest of inputs and exclusions
+//!   hft lab explain [--allow-incomplete] DIR CONFIG --market START [--order N] [--predict]
+//!                one market in plain text: what happened to every order (explain.rs)
 //!
-//! These three refuse a cut-off recording. `--allow-incomplete` replays its
+//! These refuse a cut-off recording. `--allow-incomplete` replays its
 //! complete records, stops every feed at that point, and says so.
 //!
 //! The pieces, in the order data flows through them:
@@ -21,6 +23,7 @@
 //!     paper.rs     fill orders against the real book, with fake money
 //!     trace.rs     optional record of what happened to each order
 //!   results.rs     backtest results as one versioned JSON object
+//!   explain.rs     one market's orders and totals in plain sentences
 //!   config.rs    every lever, loaded from a JSON file (see lab/configs/)
 //!   assumptions.rs  named fee schedules and the one supported contract
 //!
@@ -41,11 +44,12 @@ mod results;
 mod source;
 mod audit;
 mod trace;
+mod explain;
 
 use crate::eventlog::now_nanos;
 use crate::Error;
 
-const USAGE: &str = "usage: hft lab record [--minutes N] [--feeds coinbase,kraken,polymarket] [DIR]\n       hft lab backtest [-v] [--allow-incomplete] DIR CONFIG.json...\n       hft lab backtest --json [--allow-incomplete] DIR CONFIG.json...\n       hft lab export [--allow-incomplete] DIR CONFIG.json > out.csv\n       hft lab audit [--allow-incomplete] DIR CONFIG.json";
+const USAGE: &str = "usage: hft lab record [--minutes N] [--feeds coinbase,kraken,polymarket] [DIR]\n       hft lab backtest [-v] [--allow-incomplete] DIR CONFIG.json...\n       hft lab backtest --json [--allow-incomplete] DIR CONFIG.json...\n       hft lab export [--allow-incomplete] DIR CONFIG.json > out.csv\n       hft lab audit [--allow-incomplete] DIR CONFIG.json\n       hft lab explain [--allow-incomplete] DIR CONFIG.json --market START [--order N] [--predict]";
 
 pub fn cli(args: &[String]) -> Result<(), Error> {
     match args.first().map(String::as_str) {
@@ -69,6 +73,7 @@ pub fn cli(args: &[String]) -> Result<(), Error> {
             let dir = dir.unwrap_or_else(|| format!("data/{}", now_nanos() / 1_000_000_000));
             feeds::record(&dir, minutes, &list)
         }
+        Some("explain") => explain::cli(&args[1..]),
         Some(mode @ ("backtest" | "audit" | "export")) => {
             let mut verbose = false;
             let mut allow_incomplete = false;

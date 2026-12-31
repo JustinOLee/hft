@@ -7,6 +7,9 @@ Owns new `src/lab/explain.rs`, `src/lab/mod.rs` and `tests/explain.rs`.
 
 **Prior art:** HFTENGINE replays fills visually. BUILD a text report first: smaller, testable, and it covers orders that never filled.
 
+**Built 2026-12-31.** The PM ran 20 config and market pairs on the retained recording: every total and fill count matched the JSON result.
+Two differences from the example below: a trade's full size isn't shown, because the record doesn't hold it, and only the chosen market is traded.
+
 ## Outcome
 
 `hft lab explain [--allow-incomplete] DIR CONFIG --market START [--order N]` replays a recording and prints, for one
