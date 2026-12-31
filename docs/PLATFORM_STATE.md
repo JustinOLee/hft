@@ -76,7 +76,6 @@ The offline suites use synthetic data. GitHub checks x86-64 on each pull request
 | --- | --- | --- |
 | No verified independent restore of normalized KL-01 inputs | Recovery after loss. Future captures also need a retention plan | Platform P-06b/c, Quant and storage owner |
 | Core comparison accepts matching prefixes | Exact replay certification | Platform P-07c |
-| No explicit Quant modules in CI | Automatic Quant coverage | Platform P-07d after #9 |
 | No total lab WebSocket upgrade deadline | Bounded recorder startup | Platform P-11d |
 | Recordings s1–s3 are not in the repository | Reanalysis; confirm they still exist | User |
 
