@@ -42,18 +42,15 @@ Managers default to assigning implementation to specialized agents through
 [written tickets](docs/TICKET_TEMPLATE.md). Choose the specialist for the
 work and keep architecture, review, and integration with the manager. Split
 independent assignments where useful. Sequence changes that share a contract.
-Use the [Markdown registry](docs/TICKETS.md) for active implementation work.
 Prefer Claude Code for routine implementation and regression tests. Codex
 managers scope the work, resolve design questions and independently review
 the result. When a manager implements a change, choose another reviewer.
 The assigning manager records the owner, reviewer, branch and current status
 before work starts. A READY ticket still needs an explicit assignment.
-Put **Claude handoff approval** near the top of every Claude ticket, plan
-and brief. Use APPROVED with approver, scope and decision reference, or
-PENDING APPROVAL or BLOCKED with the decision or dependency and its owner.
-Honor existing approvals within their scope. Track readiness, assignment,
-permission to start and merge approval separately. A worker must be able
-to act from the written scope and inputs without the manager's chat history.
+Approval is recorded once per sprint, in the [sprint plan](docs/SPRINT_VISION.md), which lists the tickets
+it covers. Older tickets may still carry their own approval label; the sprint plan wins. The pull
+request is a ticket's status. A worker must be able to act from the written scope and inputs without
+the manager's chat history.
 This default does not authorize workers to delegate their own assignments.
 
 Before editing, establish:
@@ -80,7 +77,8 @@ the coordinator. Continue independent read-only investigation where useful.
 - `docs/PLATFORM_STATE.md`: what works, known defects, and pending reviews.
 - `docs/decisions/`: why major engineering choices were made.
 - `docs/PLATFORM_BACKLOG.md`: priorities, capability inventory, and dependencies.
-- `docs/TICKETS.md`: active assignments, owners and review status.
+- `docs/SPRINT_VISION.md`: current sprint, its approval, and backlog changes.
+- `docs/TICKETS.md`: earlier assignments, kept as history.
 - `docs/tickets/`: bounded assignments and stage-specific completion criteria.
 - `src/main.rs`, `src/sm.rs`, `src/reactor.rs`: core CLI, state, and networking.
 - `src/event.rs`, `src/eventlog.rs`, `src/queue.rs`: event recording and replay.

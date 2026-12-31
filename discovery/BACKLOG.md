@@ -1,5 +1,7 @@
 # Discovery capabilities and backlog
 
+> **2026-12-31:** the [current sprint plan](../docs/SPRINT_VISION.md) changes priorities here and replaces earlier approval labels.
+
 Assessment date: 2026-12-03. Scope: `discovery/`, inspected in the
 `codex/hft-discovery` worktree. This is a proposed backlog, not authorization
 to implement every item or a commitment to a particular architecture.

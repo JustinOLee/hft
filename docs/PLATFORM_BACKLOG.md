@@ -1,5 +1,7 @@
 # Platform capabilities and development backlog
 
+> **2026-12-31:** the [current sprint plan](SPRINT_VISION.md) changes priorities here and replaces earlier approval labels.
+
 **Claude handoff approval — PENDING APPROVAL**
 
 The user owns the next-sprint handoff decision. See the
@@ -182,8 +184,8 @@ verification. No backup is claimed.
 [P-07a demo](tickets/P-07a-demo.md) and [P-07b CI](tickets/P-07b-ci.md)
 are integrated. **READY** [P-07c](tickets/P-07c-strict-actions.md)
 adds exact core action comparison while retaining prefix compatibility.
-[P-07d](tickets/P-07d-quant-ci.md) adds explicit Quant modules as they
-land, starting after #9. Never substitute the live replay script for these
+[P-07d](tickets/P-07d-quant-ci.md) finds and runs every other Python test by itself.
+Never substitute the live replay script for these
 offline checks.
 
 ### P-08 — Structured experiment results and evaluation (M)

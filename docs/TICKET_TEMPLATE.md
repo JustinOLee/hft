@@ -1,5 +1,8 @@
 # Assigning work to a specialist
 
+**Small, low-risk work needs only a short brief:** goal, owned files, checks and exclusions. Use the full ticket for money, fills, event
+order, settlement and file formats. One approval in the [sprint plan](SPRINT_VISION.md) covers every ticket it lists.
+
 Copy the ticket below into the owning department's records. Use the
 [repository map and working rules](../AGENTS.md) for common instructions
 and the [roles page](ROLES.md) for decision ownership. Keep the ticket
@@ -24,6 +27,9 @@ Target branch and code baseline:
 Assigned branch and worktree identifier:
 Owned files or subsystems:
 Read-only areas, exclusions and execution permissions:
+
+## Prior art
+<Looked in; best candidate with licence and what was read; ADOPT / BORROW / BUILD and why; cheapest test that would change this>
 
 ## Objective
 What fails today, who needs the change, and what should be different?

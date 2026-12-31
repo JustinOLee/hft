@@ -1,5 +1,7 @@
 # Platform sprint plan · 2026-12-31
 
+> **2026-12-31:** the [current sprint plan](SPRINT_VISION.md) changes priorities here and replaces earlier approval labels.
+
 **Claude handoff approval — PENDING APPROVAL**
 
 The user requested planning only. P-05d, P-06b, P-07c and P-11d are
