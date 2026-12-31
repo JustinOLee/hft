@@ -67,8 +67,9 @@ The offline suites use synthetic data. GitHub checks x86-64 on each pull request
 - **Old backtests:** results in RESEARCH.md predate the current input checks,
   official-only profit, and early payouts. Rerun the baseline before comparing new numbers with them.
 - **Real recordings:** strict replay accepted all 360,000 events of a 15-minute
-  recording. One market's two books crossed by 1 cent for 88 ms, 0.65 s after it
-  opened. One short session does not show how often this happens.
+  recording. Its only crossed book was our error, not the market's: the lab applied
+  updates older than the book it held. With [P-01b](tickets/P-01b-pm-sequence.md) no
+  book crosses and no update is missing. One short session.
 
 ## Unresolved dependencies
 

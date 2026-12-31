@@ -20,6 +20,10 @@
 //! the books earlier events left. A quiet period delays decisions (the strategy
 //! is only asked on an event), but not arrivals.
 //!
+//! Order of updates: Polymarket numbers them (pmbook.rs). Outdated ones are
+//! ignored. After a skipped number the book is excluded until its next
+//! snapshot and the market's orders are dropped, as for a crossed book.
+//!
 //! Depth: shares we have bought are not offered to us again (pmbook.rs).
 //! Strategies see what is still available; the midpoint score, the crossed-book
 //! check and the CSV export use the book as recorded.
@@ -47,7 +51,7 @@ use crate::lab::config::Config;
 use crate::lab::feeds::{COINBASE_CONN, KRAKEN_CONN, POLY_WS_CONN};
 use crate::lab::model;
 use crate::lab::paper::Paper;
-use crate::lab::pmbook::{to_cents, to_ticks, PmBook, Ticks};
+use crate::lab::pmbook::{self, to_cents, to_ticks, Applied, PmBook, Ticks};
 use crate::lab::strategy::{self, Intent, Outcome, Quote, Strategy, View};
 use crate::lab::vol::Vol;
 use crate::Error;
@@ -207,6 +211,13 @@ pub struct Exclusions {
     pub dropped_orders: u64,
     /// Times a snapshot or change batch left an outcome book crossed.
     pub crossed_books: u64,
+    /// Snapshots and changes ignored because the book was already as new.
+    pub outdated_updates: u64,
+    /// Times a skipped number or a new epoch made an outcome book untrusted.
+    pub sequence_gaps: u64,
+    /// Changes applied with no number to check. Not an exclusion, but how much
+    /// of the input could have been outdated or missing unnoticed.
+    pub unsequenced_updates: u64,
     /// What `dropped_orders` were, each in its state just before removal.
     pub order_drops: OrderDrops,
 }
@@ -568,6 +579,11 @@ impl Sim {
         }
         book.reset();
         self.exclusions.crossed_books += 1;
+        self.drop_window(window);
+    }
+
+    /// Drop every order of a market because one of its books is not trusted.
+    fn drop_window(&mut self, window: u64) {
         let drops = &mut self.exclusions;
         self.pending.retain(|p| {
             let keep = p.window != window;
@@ -663,18 +679,26 @@ impl Sim {
             match m["event_type"].as_str() {
                 Some("book") => {
                     if let Some(book) = self.book_mut(m["asset_id"].as_str()) {
-                        book.apply_snapshot(m);
+                        if book.apply_snapshot(m) == Applied::Outdated {
+                            self.exclusions.outdated_updates += 1;
+                        }
                     }
                     self.exclude_if_crossed(m["asset_id"].as_str());
                 }
                 Some("price_change") => {
                     let changes = m["price_changes"].as_array().expect("validated batch");
                     for c in changes {
-                        if let Some(book) = self.book_mut(c["asset_id"].as_str()) {
-                            if book.initialized {
-                                book.apply_change(c);
-                            } else {
-                                self.exclusions.ignored_deltas += 1;
+                        let token = c["asset_id"].as_str();
+                        let Some(applied) = self.book_mut(token).map(|b| b.apply_change(c)) else { continue };
+                        match applied {
+                            Applied::Yes => {}
+                            Applied::Unchecked => self.exclusions.unsequenced_updates += 1,
+                            Applied::Outdated => self.exclusions.outdated_updates += 1,
+                            Applied::NoBook => self.exclusions.ignored_deltas += 1,
+                            Applied::Gap => {
+                                self.exclusions.sequence_gaps += 1;
+                                let (window, _) = self.tokens[token.expect("has a book")];
+                                self.drop_window(window);
                             }
                         }
                     }
@@ -1147,9 +1171,30 @@ pub fn parse_message(ev: &Event) -> Result<Option<Value>, Error> {
             assumptions::check_contract(market)?;
         }
     }
-    super::validate::message(ev).map_err(|reason| {
-        format!("malformed=1 conn={} ts_ns={} aborted: {reason}", ev.conn, ev.ts).into()
-    })
+    super::validate::message(ev)
+        .and_then(|v| {
+            if let Some(v) = v.as_ref().filter(|_| ev.conn == POLY_WS_CONN) {
+                check_positions(v)?;
+            }
+            Ok(v)
+        })
+        .map_err(|reason| format!("malformed=1 conn={} ts_ns={} aborted: {reason}", ev.conn, ev.ts).into())
+}
+
+/// Every update number in a Polymarket message must be well formed.
+fn check_positions(v: &Value) -> Result<(), &'static str> {
+    for m in v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice) {
+        match m["event_type"].as_str() {
+            Some("book") => { pmbook::position(m)?; }
+            Some("price_change") => {
+                for c in m["price_changes"].as_array().into_iter().flatten() {
+                    pmbook::position(c)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Round down to the hundredth of a share that `Paper` trades in, forgiving
@@ -1260,6 +1305,8 @@ impl Report {
             + &format!(" depth_blocked={:.2}", self.depth_blocked)
             + &format!(" late_orders={}", self.late_orders)
             + &format!(" fees={} fee_mismatch={}", self.fees_label, self.fee_mismatch)
+            + &format!(" outdated_updates={} sequence_gaps={} unsequenced_updates={}", self.exclusions.outdated_updates,
+                self.exclusions.sequence_gaps, self.exclusions.unsequenced_updates)
             + &format!(" dropped_live_bids={} dropped_live_shares={}.{:02}", self.exclusions.order_drops.maker_live,
                 self.exclusions.order_drops.maker_live_hundredths / 100,
                 self.exclusions.order_drops.maker_live_hundredths % 100)
