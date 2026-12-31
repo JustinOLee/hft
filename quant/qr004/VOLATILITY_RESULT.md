@@ -64,6 +64,15 @@ before. So no market here was short of history, and the window was not shortened
 A count without scores came first: 423 eligible markets on 36 days, against minimums
 of 340 and 30.
 
+## Review
+
+The PM recalculated the result from the raw files with separate code: gain 0.000053, interval −0.000094 to 0.000189 with a different
+random seed, QLIKE gain −0.142. Two further observations, made after seeing the result and so only leads:
+
+- Squared errors averaged 0.64 of what the 900 s forecast expected and 1.15 of what the 60 s forecast expected. So the 900 s forecast is too
+  wide on average.
+- One-second index changes may overstate slower moves. That would be a scaling fix, not a reason to reopen this question.
+
 ## Limits
 
 - **Examined before.** Nothing here confirms anything on new data.
