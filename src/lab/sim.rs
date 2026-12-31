@@ -207,6 +207,50 @@ pub struct Exclusions {
     pub dropped_orders: u64,
     /// Times a snapshot or change batch left an outcome book crossed.
     pub crossed_books: u64,
+    /// What `dropped_orders` were, each in its state just before removal.
+    pub order_drops: OrderDrops,
+}
+
+/// The three counts add up to `dropped_orders`. All are totals over every
+/// removal, so not orders or shares exposed at any one time, and not a loss:
+/// dropping an order from the replay says nothing about the exchange
+/// canceling it.
+#[derive(serde::Serialize, Default, Debug)]
+pub struct OrderDrops {
+    /// Taker orders still on the way.
+    pub taker_pending: u64,
+    /// Post-only bids still on the way, so never in the book.
+    pub maker_pending: u64,
+    /// Bids resting in the book, including any with a cancel still on the way.
+    pub maker_live: u64,
+    /// What was left unfilled on the `maker_live` bids, in hundredths of a share.
+    pub maker_live_hundredths: u64,
+    /// The sum above did not fit; `finish` fails instead of reporting it.
+    #[serde(skip)]
+    overflowed: bool,
+}
+
+impl Exclusions {
+    fn drop_taker(&mut self) {
+        self.dropped_orders += 1;
+        self.order_drops.taker_pending += 1;
+    }
+
+    fn drop_maker(&mut self, r: &Resting) {
+        // A fully filled bid is done, not dropped.
+        if r.remaining == 0 { return; }
+        self.dropped_orders += 1;
+        let drops = &mut self.order_drops;
+        if !r.live {
+            drops.maker_pending += 1;
+            return;
+        }
+        drops.maker_live += 1;
+        match drops.maker_live_hundredths.checked_add(r.remaining.unsigned_abs()) {
+            Some(sum) => drops.maker_live_hundredths = sum,
+            None => drops.overflowed = true,
+        }
+    }
 }
 
 pub struct Sim {
@@ -447,9 +491,12 @@ impl Sim {
     }
 
     fn discard_orders(&mut self) {
-        self.exclusions.dropped_orders += (self.pending.len() + self.resting.len()) as u64;
-        self.pending.clear();
-        self.resting.clear();
+        for _ in self.pending.drain(..) {
+            self.exclusions.drop_taker();
+        }
+        for r in self.resting.drain(..) {
+            self.exclusions.drop_maker(&r);
+        }
     }
 
     /// A connection is lost at `t`, but other events of that instant come
@@ -473,10 +520,17 @@ impl Sim {
         self.advance(t.saturating_sub(1));
         let windows = &self.windows;
         let open = |start: &u64| windows.get(start).is_none_or(|w| t < w.end * NS);
-        let before = self.pending.len() + self.resting.len();
-        self.pending.retain(|p| p.due > t && open(&p.window));
-        self.resting.retain(|r| (r.live || r.live_from > t) && r.dead_from > t && open(&r.window));
-        self.exclusions.dropped_orders += (before - self.pending.len() - self.resting.len()) as u64;
+        let drops = &mut self.exclusions;
+        self.pending.retain(|p| {
+            let keep = p.due > t && open(&p.window);
+            if !keep { drops.drop_taker(); }
+            keep
+        });
+        self.resting.retain(|r| {
+            let keep = (r.live || r.live_from > t) && r.dead_from > t && open(&r.window);
+            if !keep { drops.drop_maker(r); }
+            keep
+        });
     }
 
     fn invalidate(&mut self, conn: u64) {
@@ -514,12 +568,17 @@ impl Sim {
         }
         book.reset();
         self.exclusions.crossed_books += 1;
-        let before = self.pending.len() + self.resting.len();
-        self.pending.retain(|p| p.window != window);
-        // A spent order (remaining 0) is removed but was not "dropped".
-        let spent = self.resting.iter().filter(|r| r.window == window && r.remaining == 0).count();
-        self.resting.retain(|r| r.window != window);
-        self.exclusions.dropped_orders += (before - self.pending.len() - self.resting.len() - spent) as u64;
+        let drops = &mut self.exclusions;
+        self.pending.retain(|p| {
+            let keep = p.window != window;
+            if !keep { drops.drop_taker(); }
+            keep
+        });
+        self.resting.retain(|r| {
+            let keep = r.window != window;
+            if !keep { drops.drop_maker(r); }
+            keep
+        });
     }
 
     fn fresh_spot(&self) -> bool {
@@ -951,6 +1010,9 @@ impl Sim {
     pub fn finish(mut self) -> Result<Report, Error> {
         // Only orders with no latency can still be due by the last event.
         self.advance(self.now);
+        if self.exclusions.order_drops.overflowed {
+            return Err("dropped live bid shares overflow".into());
+        }
         if let Some(out) = self.export.as_mut() {
             out.flush()?;
         }
@@ -1198,6 +1260,9 @@ impl Report {
             + &format!(" depth_blocked={:.2}", self.depth_blocked)
             + &format!(" late_orders={}", self.late_orders)
             + &format!(" fees={} fee_mismatch={}", self.fees_label, self.fee_mismatch)
+            + &format!(" dropped_live_bids={} dropped_live_shares={}.{:02}", self.exclusions.order_drops.maker_live,
+                self.exclusions.order_drops.maker_live_hundredths / 100,
+                self.exclusions.order_drops.maker_live_hundredths % 100)
             // Stays last.
             + &format!(" maker_queue={}", self.maker_queue)
     }
@@ -1760,6 +1825,66 @@ mod tests {
         }
     }
 
+    fn drops(sim: &Sim) -> [u64; 4] {
+        let d = &sim.exclusions.order_drops;
+        assert_eq!(d.taker_pending + d.maker_pending + d.maker_live, sim.exclusions.dropped_orders);
+        assert!(d.maker_live_hundredths >= d.maker_live && !d.overflowed, "{d:?}");
+        [d.taker_pending, d.maker_pending, d.maker_live, d.maker_live_hundredths]
+    }
+
+    /// P-05d AC2: a taker and a post are due together at 1000.1, when their
+    /// feed is lost. The merged replay sees the loss first, or behind a PONG,
+    /// whether that is in an earlier file or earlier in the same one.
+    #[test]
+    fn a_taker_and_a_post_lost_on_arrival_have_no_live_size() {
+        use crate::lab::merge::MergedReader;
+        let due = 1_000_100_000_000u64;
+        let record = |conn: u64, kind: &str, data: &str| {
+            format!("{{\"ts\":{due},\"conn\":{conn},\"kind\":\"{kind}\",\"data\":{data}}}\n")
+        };
+        let pong = record(POLY_WS_CONN, "ws_in", "\"PONG\"");
+        // An event of the same instant from a source that is not a feed.
+        let other = record(99, "timer", "null");
+        for (i, kind) in ["ws_close", "feed_error"].into_iter().enumerate() {
+            let loss = &record(POLY_WS_CONN, kind, "\"x\"");
+            for (j, files) in [
+                vec![("a.log", loss.clone())],
+                vec![("a.log", pong.clone() + loss)],
+                vec![("a.log", loss.clone() + &pong)],
+                // Two files, the loss read second and then first.
+                vec![("a.log", other.clone()), ("b.log", loss.clone())],
+                vec![("a.log", loss.clone()), ("b.log", other.clone())],
+            ]
+            .iter()
+            .enumerate()
+            {
+                let dir = std::env::temp_dir().join(format!("hft-gap-unit-{i}-{j}-{}", std::process::id()));
+                std::fs::create_dir(&dir).unwrap();
+                for (name, text) in files {
+                    std::fs::write(dir.join(name), text).unwrap();
+                }
+                let mut sim = scripted(vec![vec![up(5.0, 0.5, false), up(5.0, 0.3, true)]], 1000.0);
+                assert_eq!((sim.pending.len(), sim.resting.len()), (1, 1));
+                let events = MergedReader::open_dir(dir.to_str().unwrap(), false);
+                events.unwrap().replay(std::slice::from_mut(&mut sim)).unwrap();
+                std::fs::remove_dir_all(dir).unwrap();
+                assert_eq!(drops(&sim), [1, 1, 0, 0], "{i} {j}");
+                assert!(sim.paper.fills.is_empty(), "{i} {j}");
+            }
+        }
+    }
+
+    /// An exposure total that does not fit fails the run, never wraps.
+    #[test]
+    fn dropped_live_size_cannot_overflow_silently() {
+        let bid = || vec![up(1.0, 0.3, true); 3];
+        let mut sim = scripted(vec![bid()], 1000.0);
+        sim.update(&ticker(1000.2, 70_000.0)).unwrap();
+        sim.resting.iter_mut().for_each(|r| r.remaining = i64::MAX);
+        sim.update(&ev(1000.3, POLY_WS_CONN, Kind::WsClose)).unwrap();
+        assert!(sim.finish().unwrap_err().to_string().contains("overflow"));
+    }
+
     /// P-05a AC7: two bids of 5 at 39c and one offer of 6 at 39c.
     #[test]
     fn two_resting_bids_cannot_both_use_one_crossing_ask() {
@@ -2145,6 +2270,7 @@ mod tests {
                 sim.update(&e).unwrap();
 
                 let at = format!("seed {seed} step {step}");
+                drops(&sim);
                 let (cash, reserved) = (sim.paper.cash, sim.reserved());
                 assert!(cash >= 0.0 && reserved >= 0.0 && reserved <= cash + 1e-9, "{at}: {cash} {reserved}");
                 let settled: f64 = sim.windows.values().map(|w| w.paid - w.paid_cost).sum();
@@ -2229,6 +2355,7 @@ mod tests {
     fn random_sessions_do_not_depend_on_how_quiet_periods_are_split() {
         const BUDGET: f64 = 40.0;
         let (mut takers, mut makers, mut late, mut dropped) = (0, 0, 0, 0);
+        let mut kinds = [0u64; 3];
         let (mut disconnects, mut book_changes, mut cancels) = (0, 0, 0);
         for seed in 0..80u64 {
             let mut r = Rng(seed);
@@ -2335,6 +2462,7 @@ mod tests {
                     assert!(sim.paper.fills[seen..].iter().all(|f| f.ts < ns), "{at}");
                 }
                 assert_eq!(format!("{:?}", sim.paper.fills), format!("{:?}", split.paper.fills), "{at}");
+                assert_eq!(drops(&sim), drops(&split), "{at}");
 
                 // The P-04a identities.
                 let (cash, reserved) = (sim.paper.cash, sim.reserved());
@@ -2355,10 +2483,16 @@ mod tests {
             assert_eq!(report.row(), other.row(), "seed {seed}");
             late += report.late_orders;
             dropped += report.exclusions.dropped_orders;
+            let d = &report.exclusions.order_drops;
+            for (total, n) in kinds.iter_mut().zip([d.taker_pending, d.maker_pending, d.maker_live]) {
+                *total += n;
+            }
         }
         // Make sure the random sessions reach the cases that matter.
         assert!(takers > 100 && makers > 30 && late > 0 && dropped > 100, "{takers} {makers} {late} {dropped}");
         assert!(disconnects > 0 && book_changes > 0 && cancels > 0, "{disconnects} {book_changes} {cancels}");
+        // Every kind of drop occurs.
+        assert!(kinds.iter().all(|&n| n > 20), "{kinds:?}");
         println!("fills {takers}/{makers}, late {late}, dropped {dropped}; ties: \
                   disconnect {disconnects}, book change {book_changes}, cancel {cancels}");
     }
