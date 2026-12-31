@@ -2,7 +2,7 @@
 
 **Approval.** On 2026-12-31 the user asked the Claude project manager (PM) to write this plan, change the
 backlogs of all three departments to match it, have a fresh agent review it, and assign agents to the sprint. The PM may
-merge the seven branches finished in the last sprint and the two simulator fixes after a final review. This is the one
+merge the branches finished in the last sprint and every ticket below, once each passes the PM's review and CI. This is the one
 approval record for the sprint. Tickets link here instead of repeating it.
 
 **Not approved:** orders, spending, new accounts, new recordings, cloud storage, X access, or running outside code
@@ -15,7 +15,7 @@ approval record for the sprint. Tickets link here instead of repeating it.
 We read outside projects without running them and found none that covers our recorder, replay and
 simulator together. Much of our planned work also answers questions others have already answered. So this plan:
 
-1. **Fixes trust first.** Two simulator defects can change results.
+1. **Fixes trust first.** A simulator defect can change results.
 2. **Finishes one path end to end:** a recording goes in, and a checked, structured result comes out with an
    explanation of each fill.
 3. **Stops studies with a known or unmeasurable answer.**
@@ -35,7 +35,7 @@ changed. See [Roles](ROLES.md).
 | Change | Item | Why |
 | --- | --- | --- |
 | **Added** | [P-01b](tickets/P-01b-pm-sequence.md): check Polymarket sequence numbers | 272 updates were not newer than the book. Applying them made our only crossed book |
-| **Added** | [P-05e](tickets/P-05e-late-trades.md): ignore trades that happened before our bid | A late message can fill an order that did not exist |
+| **Closed, not built** | [P-05e](tickets/P-05e-late-trades.md): ignore trades that happened before our bid | A made-up case fails, but the feed doesn't behave that way: in the retained recording all 5,983 trade messages came before the book change they caused |
 | **Added** | [P-13t](tickets/P-13t-order-history.md): order history | The simulator forgets rejected, cancelled and unfilled orders, so nothing can explain them |
 | **Added** | [QR-004c](../quant/tickets/QR-004c.md): score the volatility forecast directly | Needs fewer samples than Yes/No results |
 | **Added** | [D11](../discovery/tickets/D11.md): collect ideas from free official feeds into one log | Replaces hand collection |
@@ -63,7 +63,7 @@ They stay unmerged until the user decides whether to publish that plan.
 
 | Wave | Ticket | Outcome | Size | Owned files |
 | --- | --- | --- | --- | --- |
-| 1 | P-05d, P-01b, P-05e | Lost orders counted, two defects fixed | M | `sim.rs`, `pmbook.rs`, `audit.rs`, `config.rs`, their tests |
+| 1 | P-05d, P-01b | Lost orders counted, outdated updates ignored | M | `sim.rs`, `pmbook.rs`, `audit.rs`, their tests |
 | 1 | P-07d | CI finds and runs every Quant test by itself | S | `tests.yml`, `scripts/test_python.sh`, README test commands |
 | 1 | QR-004c Stage A | A direct volatility score, tested on made-up data, with the pass rule fixed | M | New files in `quant/qr004/` |
 | 1 | D11 | Feed collector and log, tested on handwritten samples | S | `discovery/feeds/` |
@@ -104,7 +104,7 @@ ticket and the user's approval.
 
 ## Done when
 
-1. Both defects are fixed, and the retained recording replays with no crossed book.
+1. The sequence defect is fixed, and the retained recording replays with no crossed book.
 2. One command produces a JSON result, and a sweep of a synthetic session uses it without reading text tables.
 3. A reader can see why a chosen bid did or did not fill, without opening raw data. The user predicts one by hand first,
    then checks it.

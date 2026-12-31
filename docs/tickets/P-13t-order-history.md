@@ -2,7 +2,7 @@
 
 **Approved** in the [sprint plan](../SPRINT_VISION.md). The PM reviews and merges.
 
-P1 · Rust simulation, Opus · Branch `claude/p13t-order-history` · After P-01b and P-05e.
+P1 · Rust simulation, Opus · Branch `claude/p13t-order-history` · After P-01b.
 Owns `src/lab/sim.rs`, `src/lab/paper.rs`, new `src/lab/trace.rs`, `tests/trace.rs` and one `mod` line in `src/lab/mod.rs`.
 
 **Prior art:** HFTENGINE and outcometick show queue position and fills per order. Neither explains rejected
@@ -24,7 +24,6 @@ An optional list, off by default, of
 | `Live` | hundredths ahead of us |
 | `Rejected` | reason |
 | `Queue` | new hundredths ahead, cause |
-| `TradeSkipped` | hundredths of a trade ignored under P-05e |
 | `Fill` | hundredths, price, fee, cause (offer or trade) |
 | `CancelSent` | when it will arrive |
 | `Ended` | reason (filled, rejected, cancelled, market closed, late, data gap, crossed book, end of data), hundredths left |
@@ -43,4 +42,3 @@ An optional list, off by default, of
 | 3 | A bid moving up a queue | Each `Queue` step matches a hand calculation |
 | 4 | Random sessions | One `Ended` per order; fills equal the paper ledger's in count, size, price and fee |
 | 5 | Record on and off, retained recording and random sessions | Identical reports |
-| 6 | A trade ignored under P-05e | `TradeSkipped` and no fill |
