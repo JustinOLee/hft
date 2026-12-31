@@ -19,6 +19,7 @@
 //!     pmbook.rs    the Polymarket order books
 //!     strategy.rs  look at it all, decide what to buy
 //!     paper.rs     fill orders against the real book, with fake money
+//!     trace.rs     optional record of what happened to each order
 //!   results.rs     backtest results as one versioned JSON object
 //!   config.rs    every lever, loaded from a JSON file (see lab/configs/)
 //!   assumptions.rs  named fee schedules and the one supported contract

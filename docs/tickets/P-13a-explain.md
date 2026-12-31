@@ -23,6 +23,10 @@ market: how it settled, what was excluded and why, and one short paragraph per o
 - Unknown market or order: exit with an error that lists what exists. No orders: say so.
 - `--predict` prints the same history up to the moment an order goes live, then stops, so a learner can guess the result first.
 
+**Notes from P-13t.** Turn the record on with `Sim::record_orders`, read it with `Sim::finish_with_orders`, and remove the `allow(dead_code)`
+lines. The report's `late_orders` counts takers only, and includes takers that end with `EndOfData`. A strategy can make
+thousands of orders per market, so runs of refused orders with the same reason may share one line that gives their count.
+
 ## Acceptance checks
 
 1. The demo recording's output matches a hand-checked file.
