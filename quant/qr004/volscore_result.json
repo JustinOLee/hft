@@ -1,0 +1,167 @@
+{
+  "coverage": {
+    "closes_scheduled": 432,
+    "history_starts_before_sampled_hour": 0,
+    "index_defects": {},
+    "index_hours_verified": 144,
+    "index_listing_sha256": "0f479eb844e0464fd58577238132bf9a22b928282acb6db3f61f06e482339bc8",
+    "markets_absent": 9,
+    "markets_excluded": {},
+    "markets_outside_schedule": 0,
+    "sha256": {
+      "manifest.json": "3bf8e7888df178cae17e10ea67533f287954f6fb121398cba63c369f51718bc0",
+      "markets.json": "9014d7493b09a40dc4481a129418e2760012f38676d449436e535f9e3c5199d1",
+      "sample.json": "bb1614310efc8901d35a78f5e4a66cbbf1821d9c0cee1ab5ebdaf380ee9cac31"
+    }
+  },
+  "result": {
+    "ci95": [
+      -8.819985229267502e-05,
+      0.00019507996766452904
+    ],
+    "clock": "source",
+    "days": 36,
+    "disposition": "shelve",
+    "draws": 2000,
+    "equal_day_gain": 5.327150774165887e-05,
+    "floored": 0,
+    "gain": 5.299141689565712e-05,
+    "loss_60": 0.00933827176236372,
+    "loss_900": 0.009391263179259375,
+    "mark": 0.0005,
+    "markets": 423,
+    "qlike_gain": -0.1415111994805973,
+    "scheduled": 432,
+    "seed": 4005,
+    "status": {
+      "absent": 9,
+      "scored": 423
+    },
+    "status_by_day": {
+      "2026-11-24": {
+        "scored": 12
+      },
+      "2026-11-25": {
+        "scored": 12
+      },
+      "2026-11-26": {
+        "absent": 3,
+        "scored": 9
+      },
+      "2026-11-27": {
+        "scored": 12
+      },
+      "2026-11-28": {
+        "scored": 12
+      },
+      "2026-11-29": {
+        "scored": 12
+      },
+      "2026-11-30": {
+        "scored": 12
+      },
+      "2026-12-01": {
+        "scored": 12
+      },
+      "2026-12-02": {
+        "scored": 12
+      },
+      "2026-12-03": {
+        "absent": 3,
+        "scored": 9
+      },
+      "2026-12-04": {
+        "scored": 12
+      },
+      "2026-12-05": {
+        "scored": 12
+      },
+      "2026-12-06": {
+        "scored": 12
+      },
+      "2026-12-07": {
+        "scored": 12
+      },
+      "2026-12-08": {
+        "scored": 12
+      },
+      "2026-12-09": {
+        "scored": 12
+      },
+      "2026-12-10": {
+        "scored": 12
+      },
+      "2026-12-11": {
+        "scored": 12
+      },
+      "2026-12-12": {
+        "scored": 12
+      },
+      "2026-12-13": {
+        "scored": 12
+      },
+      "2026-12-14": {
+        "scored": 12
+      },
+      "2026-12-15": {
+        "scored": 12
+      },
+      "2026-12-16": {
+        "scored": 12
+      },
+      "2026-12-17": {
+        "scored": 12
+      },
+      "2026-12-18": {
+        "scored": 12
+      },
+      "2026-12-19": {
+        "scored": 12
+      },
+      "2026-12-20": {
+        "scored": 12
+      },
+      "2026-12-21": {
+        "scored": 12
+      },
+      "2026-12-22": {
+        "scored": 12
+      },
+      "2026-12-23": {
+        "scored": 12
+      },
+      "2026-12-24": {
+        "absent": 3,
+        "scored": 9
+      },
+      "2026-12-25": {
+        "scored": 12
+      },
+      "2026-12-26": {
+        "scored": 12
+      },
+      "2026-12-27": {
+        "scored": 12
+      },
+      "2026-12-28": {
+        "scored": 12
+      },
+      "2026-12-29": {
+        "scored": 12
+      }
+    }
+  },
+  "run": {
+    "code_revision": "e57e8ca46488ba5f778da1ff95e438d9f9b7009b",
+    "python": "3.12.3",
+    "source_sha256": {
+      "quant/qr001/replicate.py": "f0ab5d4f4d20e6a8c34a3882da209b8dbc25e1f9ba4352311a1f10c7321d5db9",
+      "quant/qr002/inputs.py": "06f794cd85890ed69cd8236d2b2f01585239e60e7d508120912c6e0b5e5ec252",
+      "quant/qr003/paired.py": "0728e9a23e5485e27f9e7809b0076fbaa9128fe5579feadbe6f87139477938c2",
+      "quant/qr004/baseline.py": "5545cd28afc1576e3d0f33a94f9c935456dc3f660e5f3001c2726d38077adb7d",
+      "quant/qr004/run_volscore.py": "185647753bb8b00d6a353033e0a54e0c6ca073849eecc398bc4fb58dc9bc6feb",
+      "quant/qr004/volscore.py": "a38bd03b1ebaa9b584c840b7160a59fb2477c5b924e5f16db27a54351b5f876d"
+    },
+    "worktree": "clean"
+  }
+}

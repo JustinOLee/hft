@@ -1,6 +1,7 @@
 # QR-004c: scoring the volatility forecast directly
 
 **Stage A, method only. Everything here is made-up data;** no retained price or result was opened.
+Stage B has since run once: [shelve](VOLATILITY_RESULT.md).
 Ticket: [QR-004c](../tickets/QR-004c.md). Code: [volscore.py](volscore.py).
 
 ## Main finding: there is little to win

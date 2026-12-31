@@ -112,9 +112,10 @@ At `c9b9402`, 2026-12-31. Recount before using.
 
 ### A11 · Forecasting tools that cannot see the future
 - **What:** builds forecast inputs only from what was known at the time, and scores two forecasts on the same markets with day-level uncertainty.
-- **Result:** checked against 400 random input sets, 30 separately calculated intervals and 300 exact variance cases.
-- **Evidence:** PRs #13, #14, #15; [protocol](../quant/qr004/PROTOCOL.md).
-- **Limits:** tools and a protocol. No forecast has been scored on real data yet.
+- **Result:** fixed the pass rule first, then ran once on 423 markets. The faster volatility estimate gained about a tenth of the smallest useful amount, so a
+  study planned to take 60 to 180 days was closed. A separate calculation gave the same answer.
+- **Evidence:** PRs #13, #14, #15, #25; [method](../quant/qr004/VOLATILITY.md); [result](../quant/qr004/VOLATILITY_RESULT.md).
+- **Limits:** exploratory, on data examined before. The study it replaced was planned, not started.
 - **Skills:** statistics, leakage prevention.
 
 ## Leading AI agents
