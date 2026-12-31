@@ -101,6 +101,7 @@ ticket and the user's approval.
 - **Every change gets a second reviewer who runs code** and calculates expected values separately.
 - **Each worker owns its files.** At most three workers at once, one of them building Rust heavily.
 - **Combined tests** run before each merge.
+- **At the end,** the PM adds the results to [Accomplishments](ACCOMPLISHMENTS.md).
 
 ## Done when
 
