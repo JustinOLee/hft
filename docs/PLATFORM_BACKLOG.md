@@ -124,8 +124,8 @@ BRTI captures are compressed and quote-age results are shown side by side
 
 **Integrated** in #2. [P-01](tickets/P-01-validity.md) enforces per-source
 spot age, both books and fresh snapshots after invalidation. A heartbeat
-does not refresh a price. Silent book staleness without a detectable gap
-remains a limit. See P-05d for exposure when a gap is known.
+does not refresh a price. [P-01b](tickets/P-01b-pm-sequence.md) ignores outdated Polymarket
+updates and detects skipped ones. A feed that simply stops sending remains a limit. See P-05d for exposure when a gap is known.
 
 ### P-02 — Validate configuration and fail observably (S)
 **Integrated** in #2. [P-02](tickets/P-02-validation.md) validates timing,

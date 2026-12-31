@@ -9,6 +9,13 @@
 //! purchases never change it. Instead we remember how much we have `taken`
 //! from each ask level, and the "available" methods subtract that, so the
 //! same shares cannot be bought twice.
+//!
+//! The venue numbers its updates: `epoch` names a run of numbers and `seq`
+//! counts up by one per change of a token within it. An update that is not
+//! newer than the book is outdated and must not touch it. A skipped number
+//! means we missed something, so the book is wrong until the next snapshot.
+//! Recordings from before mid-December 2026 have no numbers, and there
+//! neither can be noticed.
 
 use std::collections::BTreeMap;
 
@@ -38,6 +45,41 @@ pub struct PmBook {
     /// Hundredths of a share we have bought at each ask price. Whole numbers,
     /// so no float residue can leave a sliver to buy.
     taken: BTreeMap<Ticks, i64>,
+    /// The venue's (epoch, seq) of the newest update in this book. None if it
+    /// is not known, and then the next numbered change sets it.
+    last: Option<(String, u64)>,
+}
+
+/// What a snapshot or change did to the book.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Applied {
+    /// Applied, and its number (if any was due) fits.
+    Yes,
+    /// A change applied without a number to check it by or against.
+    Unchecked,
+    /// Not newer than the book: ignored.
+    Outdated,
+    /// A change that does not follow the book, which has been reset.
+    Gap,
+    /// A change with no trusted book to apply it to: ignored.
+    NoBook,
+}
+
+/// The (epoch, seq) of a "book" message or one "price_change" entry. None if
+/// it has neither; half a pair or a malformed one is an error.
+pub fn position(v: &Value) -> Result<Option<(&str, u64)>, &'static str> {
+    let (epoch, seq) = match (v.get("epoch"), v.get("seq")) {
+        (None, None) => return Ok(None),
+        (Some(e), Some(s)) => (e, s),
+        _ => return Err("epoch without seq, or seq without epoch"),
+    };
+    let epoch = epoch.as_str().filter(|e| !e.is_empty()).ok_or("invalid epoch")?;
+    // The venue sends an integer; a string of digits means the same.
+    let seq = match seq {
+        Value::String(s) if s.bytes().all(|b| b.is_ascii_digit()) => s.parse().ok(),
+        other => other.as_u64(),
+    };
+    Ok(Some((epoch, seq.ok_or("invalid seq")?)))
 }
 
 fn num(v: &Value) -> Option<f64> {
@@ -45,8 +87,16 @@ fn num(v: &Value) -> Option<f64> {
 }
 
 impl PmBook {
-    /// Replace everything with a "book" snapshot message.
-    pub fn apply_snapshot(&mut self, msg: &Value) {
+    /// Replace everything with a "book" snapshot message, unless a trusted
+    /// book is already newer. (`last` is only set on a trusted book.)
+    pub fn apply_snapshot(&mut self, msg: &Value) -> Applied {
+        let new = position(msg).expect("validated position");
+        if let (Some((epoch, seq)), Some((e, s))) = (new, &self.last) {
+            if epoch == e && seq < *s {
+                return Applied::Outdated;
+            }
+        }
+        self.last = new.map(|(e, s)| (e.to_string(), s));
         self.initialized = true;
         self.bids.clear();
         self.asks.clear();
@@ -59,23 +109,47 @@ impl PmBook {
                 }
             }
         }
+        Applied::Yes
     }
 
     /// One entry of a "price_change" message: the new TOTAL size at a price
     /// (0 = that level is gone). side BUY = bids, SELL = asks.
-    pub fn apply_change(&mut self, change: &Value) {
-        if !self.initialized { return; }
-        let (Some(p), Some(s)) = (num(&change["price"]), num(&change["size"])) else { return };
+    ///
+    /// A numbered change must be exactly the next one. One without a number
+    /// leaves `last` alone: if the venue did count it, the next numbered
+    /// change shows a gap, which is the safe way to be wrong.
+    pub fn apply_change(&mut self, change: &Value) -> Applied {
+        if !self.initialized { return Applied::NoBook; }
+        let result = match (position(change).expect("validated position"), &mut self.last) {
+            (Some((epoch, seq)), Some((e, s))) => {
+                if epoch == e && seq <= *s {
+                    return Applied::Outdated;
+                }
+                if epoch != e || seq - *s > 1 {
+                    self.reset();
+                    return Applied::Gap;
+                }
+                *s = seq;
+                Applied::Yes
+            }
+            (Some((epoch, seq)), last) => {
+                *last = Some((epoch.to_string(), seq));
+                Applied::Unchecked
+            }
+            (None, _) => Applied::Unchecked,
+        };
+        let (Some(p), Some(s)) = (num(&change["price"]), num(&change["size"])) else { return result };
         let side = match change["side"].as_str() {
             Some("BUY") => &mut self.bids,
             Some("SELL") => &mut self.asks,
-            _ => return,
+            _ => return result,
         };
         if s > 0.0 {
             side.insert(to_ticks(p), s);
         } else {
             side.remove(&to_ticks(p));
         }
+        result
     }
 
     pub fn best_bid(&self) -> Option<f64> {
@@ -93,10 +167,12 @@ impl PmBook {
         self.available_asks().next().map(|(t, n)| (to_price(t), n as f64 / 100.0))
     }
 
-    /// Forget the recorded book (after a gap or a crossed book) until the next
-    /// snapshot. What we have taken stays: a gap must not hand it back.
+    /// Forget the recorded book (after a gap or a crossed book) and its place
+    /// in the numbering until the next snapshot, which is accepted whatever its
+    /// number. What we have taken stays: a gap must not hand it back.
     pub fn reset(&mut self) {
         self.initialized = false;
+        self.last = None;
         self.bids.clear();
         self.asks.clear();
     }
