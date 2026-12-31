@@ -40,6 +40,8 @@ jobs:
         run: python3 -c 'import sys; v = sys.version_info[:2]; sys.exit(0 if v == (3, 12) else "need Python 3.12, found %d.%d" % v)'
       - name: Research tests
         run: python3 -B -m unittest discover -s research -p 'test_*.py'
+      - name: All other Python tests
+        run: scripts/test_python.sh
 
   discovery:
     runs-on: ubuntu-24.04
