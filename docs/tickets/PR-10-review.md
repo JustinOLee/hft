@@ -72,8 +72,10 @@ Opus may also edit the replay loops and imports in `src/lab/mod.rs` and
 only the warning and its tests. Avoid sorting or changing the recording.
 Check an unknown event named `boundary_ahead` stays inert.
 
-The user has authorized merging #10 after review and approval. The manager
-will verify the combined build and CI before merging.
+The manager verified the combined build and [CI run](https://github.com/JustinOLee/hft/actions/runs/52847643399)
+before merging #10 into main at `9d0052c`. The merge tree matches reviewed
+head `a06bb92`. Quant independently passed 133 synthetic checks on the
+combined build, including 63 cases that failed on the original head.
 
 ## Review outcome
 

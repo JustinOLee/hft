@@ -1,11 +1,15 @@
 # Platform capabilities and development backlog
 
-Platform baseline `979ed88` on `codex/platform-next`. E-01a now includes a
-read-only BRTI and book recorder. See the [pilot method](../experiments/kalshi-binary-feed/BRTI.md).
-The platform engineering manager owns assignment, review, and
-integration under the user's 2026-12-04 delegation. Discovery remains independent.
-This document is the current prioritization;
-`PLAN.md` remains the original learning progression, not a completion tracker.
+Baseline main `9d0052c`, 2026-12-31. Platform Engineering owns prioritization,
+review and integration. See the [sprint plan](PLATFORM_SPRINT.md) for the
+dispatch order, the [registry](TICKETS.md) for assignment status and
+[Platform state](PLATFORM_STATE.md) for operational evidence. PLAN.md
+remains the original learning sequence.
+
+**Sprint assessment.** #10 delivered six of six planned Platform stages.
+#6 closed the KL-01 analysis review. The next priority is to measure
+discarded maker exposure and check retained research inputs, then produce
+machine-readable backtest summaries. Research v1 remains open.
 
 ## Recommended destination
 
@@ -43,9 +47,9 @@ or report engine. It does not mean supporting every asset class or venue upfront
 | Lab recording | Coinbase and Kraken spot tickers, Polymarket BTC five-minute market discovery/books, outcome polling, gzip logs, connection watchdog | Fixed market family; rollover reconnects cause gaps; liveness is not price freshness |
 | Lab replay | Stable merge of per-feed logs; multiple configurations share a parse pass | Strict time and sequence checks, opt-in recovery for cut-off tails, legacy completeness unverified |
 | Models and decisions | Point/average probability models, EWMA volatility, selectable spot source, `none`, `always_up`, fair-value taker/maker | Binary BTC assumptions embedded in simulator and strategy view |
-| Paper execution | Delayed taker orders walking asks, cash limits, approximate maker fills/cancels, fees, settlement | Buy-only intents, simplified priority, floating-point money |
-| Evaluation | P&L/fee/fill summary, Brier scores, per-evaluation CSV, Python history analysis and train/test sweeps | Fee and contract versions are not recorded; no complete durable run artifact |
-| Tests | 39 Rust tests pass with `cargo test --locked` on review date | The live pilot covers selected market-data endpoints only |
+| Paper execution | Event-time arrivals, consumed depth, front/back queues, integer maker quantities, reserved cash and early settlement | Buy-only intents, simplified priority, floating-point money |
+| Evaluation | P&L/fee/fill summary, Brier scores, per-evaluation CSV, Python history analysis and train/test sweeps | Named lab fee schedules and audit evidence exist. Sweeps still parse text and there is no complete run artifact |
+| Tests | 184 Rust and 57 Python tests passed on #10 plus Discovery checks | Research discovery omits Quant modules. Offline tests cannot establish venue behavior |
 
 Primary code: [entry points](../src/main.rs), [core state](../src/sm.rs),
 [reactor](../src/reactor.rs), [lab CLI](../src/lab/mod.rs),
@@ -94,13 +98,12 @@ independent investigation and fixture preparation can start sooner.
 [platform ticket](tickets/E-01-kalshi-binary-feed.md). The [initial investigation](../experiments/kalshi-binary-feed/E-01a-results.md)
 found JSON access to BRTI and reproduced seven settlements using history.
 The live pilot matched 639/639 index ticks to history. Its final-minute book was one-sided, leaving price response unresolved.
-No paper execution or binary codec is required. Keep E-01b–d optional.
+No paper execution or binary codec is required. The original pilot recordings were deleted. Keep E-01b–d optional.
 
 Next research questions include whether price responses persist across independent
 markets and how K1–K6 change under BRTI. Verify the timing of each historical
 input before using it for prediction. A settlement reconstruction may use
-information that was unavailable to a trader. Retain P-01 and P-02 as separate
-reliability work. Reanalyze s3 only if retained inputs become available.
+information that was unavailable to a trader. Reanalyze s3 only if retained inputs become available.
 [Audit the prefix](tickets/P-06-integrity.md#prefix-recovery) if the recording
 is cut off. Rerun historical baselines with the same eligibility rules.
 BRTI captures are compressed and quote-age results are shown side by side
@@ -111,143 +114,91 @@ BRTI captures are compressed and quote-age results are shown side by side
 
 ### P-01 — Per-source freshness and book validity (M)
 
-[P-01 implementation and checks](tickets/P-01-validity.md) on the platform
-branch. P-02 covers malformed messages and invalid parameter values.
-
-Work: track valid price timestamps separately; require all configured mean
-constituents unless an explicit degradation policy says otherwise. Track book
-validity through disconnects/rollover and require a fresh snapshot before reuse.
-Distinguish a healthy quiet book from an untrusted book; don't equate absence of
-price changes with connection loss. Apply eligibility at decision and fill time.
-
-Done: deterministic fixtures cover silent A/active B, fresh controls, pongs
-without prices, disconnect, delta before snapshot, and recovery. Invalid inputs
-cannot produce eligible decisions or fills. Reports expose exclusions and reasons.
-Dependencies: none.
+**Integrated** in #2. [P-01](tickets/P-01-validity.md) enforces per-source
+spot age, both books and fresh snapshots after invalidation. A heartbeat
+does not refresh a price. Silent book staleness without a detectable gap
+remains a limit. See P-05d for exposure when a gap is known.
 
 ### P-02 — Validate configuration and fail observably (S)
-[Implementation and limits](tickets/P-02-validation.md) on the platform branch.
-
-Evidence: `Config::load` rejects unknown keys but not invalid ranges; `eval_ms = 0`
-reaches division by zero. Export write errors are discarded; malformed market
-messages can be silently ignored.
-
-Work: validate finite/ranged prices and amounts, positive intervals/volatility
-parameters, window ranges, feed selections, and time arithmetic at entry points.
-Validate the entire capture request before opening files/spawning threads. Report
-parse errors by source with a defined abort/quarantine policy; propagate I/O errors.
-
-Done: invalid inputs fail before side effects with actionable messages; a broken
-export sink fails the run; malformed input produces visible counts and status.
-Dependencies: none.
+**Integrated** in #2. [P-02](tickets/P-02-validation.md) validates timing,
+ranges, market payloads and capture settings and propagates export failures.
+Preserve the raw input and investigate unsupported message shapes before
+changing the validation policy.
 
 ### P-03 — Explicit contract, fee, and outcome assumptions (M)
-P-03a [separate official and estimated results](tickets/P-03a-outcomes.md) and P-03b
-[named fee and contract assumptions](tickets/P-03b-assumptions.md) done 2026-12-30.
-Open: fee rounding, a verified Kalshi fee, and seeing the venue's fee fields in a live reply.
+**Partial.** [P-03a](tickets/P-03a-outcomes.md) separates official,
+estimated, conflicting and unknown results. [P-03b](tickets/P-03b-assumptions.md)
+names fee schedules, checks the supported contract and compares recorded
+evidence. #10 also added the audit warning. Missing evidence is visible.
 
-Evidence: `avg60` is described as the actual rule based on proxy matching; fee
-rates are global defaults; `Window::result` fell back to a proxy outcome (fixed).
-
-Work: capture market identity, time bounds, outcome/payout semantics, tick/size
-rules, fee model and effective date, and reference-source provenance. Verify
-venue-specific rules against authoritative specifications when implementing.
-Separate official outcomes from proxy evaluations; support explicit missing,
-disputed, and corrected results. Never silently mix proxies into headline P&L.
-
-Done: a run identifies every assumption/version and separates official, proxy,
-and unresolved results. A fee change and missing resolution have fixtures.
-Reject unsupported contracts rather than guessing their mechanics.
-Dependencies: P-02; authoritative rule verification remains required.
+Remaining work requires authoritative, period-specific rules, including
+Kalshi rates, fee rounding and rebates, reference provenance and treatment
+of corrections. Quant owns interpretation. Platform needs discriminating
+fixtures before changing charged amounts. No collection is scheduled.
 
 ### P-04 — Correct paper ledger and pending exposure (M)
-P-04a [settlement timing and pending orders](tickets/P-04a-ledger.md) done 2026-12-30. The evidence below
-predates it; exact integer money remains.
-
-Evidence: settlement happens only in `finish`; a long run cannot reuse payouts
-as outcomes arrive. Strategy capacity considers holdings without pending orders,
-so several in-flight purchases can exceed the nominal inventory limit. Unsettled
-holdings count as zero in the current cash-difference report.
-
-Work: account for available/reserved cash, pending exposure, fills, fees, payouts,
-and unsettled holdings explicitly. Apply settlement when its event becomes known,
-not at contract end by looking ahead. Make duplicate settlement idempotent.
-Use exact units/rounding for money and venue quantities; floats remain fine for models.
-
-Done: fixtures cover partial fills, simultaneous pending orders, cancellation,
-rejection, cash release, duplicate resolution, and unknown outcomes. Ledger
-balances reconcile; realized P&L and unsettled exposure are separate measures.
-Dependencies: P-02, P-03.
+**Partial.** [P-04a](tickets/P-04a-ledger.md) reserves cash and pending
+exposure, pays the first official result once and separates unsettled
+cost and conflict payments. #10 corrected fractional maker fills.
+Money and aggregate holdings still use floating point. Before replacing
+them agree on precision, rounding and compatibility with P-03. Require
+reconciliation of partial fills, fees, reserves and all settlement states
+against an independent exact reference.
 
 ### P-05 — Honest simulated execution and scheduling (L)
 
-P-05a [paper orders use up depth](tickets/P-05a-used-depth.md), P-05b
-[orders arrive at their own time](tickets/P-05b-arrivals.md) and P-05c
-[hopeful and cautious resting orders](tickets/P-05c-queue-bounds.md) done 2026-12-30.
-Open: resting orders are dropped in data gaps, and a trade fill can lose a hundredth of
-a share to rounding (a sale of 0.29 fills 0.28).
+**Partial.** [P-05a](tickets/P-05a-used-depth.md),
+[P-05b](tickets/P-05b-arrivals.md) and [P-05c](tickets/P-05c-queue-bounds.md)
+are integrated. [PR #10 review](tickets/PR-10-review.md) corrected both
+the 0.29-share rounding case and arrival ties across streams.
 
-Evidence (before P-05a to P-05c): maker fills assume favorable priority from price
-improvement and infer trades from public messages.
-
-Work: define the simulation timeline and equal-time ordering; schedule arrivals
-and cancels explicitly. Track consumed hypothetical liquidity with a documented
-policy for refreshing it on recorded updates. Bound maker assumptions with
-conservative/optimistic scenarios rather than claiming observed queue position.
-Audit possible double counting between complementary-token trade messages.
-
-Done: fixtures cover repeated purchases of one level, partial depth, order/cancel
-races, same-time events, quiet intervals, market close, and paired-leg partial
-execution. Maker results identify assumptions and sensitivity. Do not claim a
-historical replay proves counterfactual fills or market impact.
-Dependencies: P-01, P-04.
+**Next, READY** [P-05d](tickets/P-05d-gap-exposure.md). Reconcile dropped
+orders by lifecycle and quantify remaining live size. This preserves the
+current exclusion policy. Any model of fills during gaps or double counting
+of complementary trades requires a separate study, with Quant review.
 
 ### P-06 — Session integrity, run manifests, and data quality (M)
 
-[Offline audit and sequencing](tickets/P-06-integrity.md) implemented on
-the platform branch. Per-market usable ranges and P-03 diagnostics remain open.
+**Partial.** [P-06](tickets/P-06-integrity.md) covers schema, ordering,
+sequence and completion checks, opt-in truncated prefixes and file hashes.
+Legacy completeness and per-market usable ranges remain unresolved.
 
-Work: preserve raw events, add schema/version and stable source sequence metadata,
-detect time regressions, gaps, duplicate streams, truncated tails, and missing
-snapshots. Keep receive time distinct from any exchange timestamps. Record data
-hashes, code revision/dirty state, resolved config, boundaries, and quality status.
-Choose a compatible migration path for old logs; don't require re-recording them.
-
-Done: complete, incomplete, and corrupt fixtures produce explicit usable ranges
-or rejection; reruns identify identical inputs; older logs remain readable with
-declared limitations. A truncated session never appears complete silently.
-Dependencies: P-02; connect P-01/P-03 diagnostics as they land.
+**Next, READY** [P-06b](tickets/P-06b-retention.md) builds a synthetic
+inventory and restore verifier for the KL-01 normalized export.
+[The real drill](tickets/P-06c-restore-drill.md) needs the verifier, Quant
+pins, a storage decision and a separately supplied restored copy.
+Semantically usable windows still require separate checks after byte
+verification. No backup is claimed.
 
 ## P1 — make the foundation reusable
 
 ### P-07 — Offline demonstration and repeatable development checks (M)
-[P-07a synthetic lab demo](tickets/P-07a-demo.md) available offline.
-[P-07b](tickets/P-07b-ci.md) runs the offline tests on every pull request.
-
-Work: add a small redistributable/synthetic event recording with known expected
-behavior, a root README, documented Rust/Python setup, and CI for offline tests.
-Add strict completed-run action reconciliation alongside an explicit interrupted
-prefix mode. The current live replay shell script remains an opt-in integration tool.
-
-Done: a fresh checkout can replay and backtest without accounts, compare stable
-actions/ledger outputs, and reproduce a failure/recovery example. CI needs no
-secrets or live venue access; the demo makes its synthetic provenance clear.
-Dependencies: none for scaffolding; P-01–P-06 for the trustworthy v1 demo.
+[P-07a demo](tickets/P-07a-demo.md) and [P-07b CI](tickets/P-07b-ci.md)
+are integrated. **READY** [P-07c](tickets/P-07c-strict-actions.md)
+adds exact core action comparison while retaining prefix compatibility.
+[P-07d](tickets/P-07d-quant-ci.md) adds explicit Quant modules as they
+land, starting after #9. Never substitute the live replay script for these
+offline checks.
 
 ### P-08 — Structured experiment results and evaluation (M)
 
-Work: write a run directory containing manifest, decisions, fills/rejections,
+**Next.** [P-08a](tickets/P-08a-backtest-json.md) follows P-05d to freeze
+one versioned JSON summary, then [P-08b](tickets/P-08b-sweep-json.md)
+consumes it, rejecting missing or inconsistent comparisons. Existing
+uncertainties in historical fees do not block reporting the assumptions.
+
+Later, write a run directory containing manifest, decisions, fills/rejections,
 per-market results, data exclusions, metrics, and a readable summary. Keep a
-stable JSON/CSV contract; stop parsing aligned console tables in `sweep.py`.
+stable JSON/CSV contract and retain every attempted configuration.
 Freeze tuning choices before fresh evaluation. Include zero-trade/zero-P&L windows;
 estimate uncertainty by suitable market/day blocks rather than treating every
 tick as an independent sample. Make baseline choice specific to the hypothesis.
 
-Done: an experiment can be rerun from its manifest; train/validation/test roles
+Acceptance requires that an experiment can be rerun from its manifest; train/validation/test roles
 and all tried configurations are recorded; repeated tuning does not silently
 reuse the final holdout. Sparse/no-result cases are explicit. Lead-lag analyses
 exclude cross-market discontinuities and gaps instead of forward-filling forever.
-Dependencies: P-03–P-06.
+Dependencies: P-03–P-06 for the complete run artifact.
 
 ### P-09 — Extract small extension interfaces (L)
 
@@ -258,7 +209,7 @@ risk checks, execution, and reporting; migrate one existing strategy incremental
 Remove mandatory BTC probability/reference fields from generic decision eligibility.
 Allow observation-only studies without invented orders or a forecasting model.
 
-Done: the existing fair-value example and one model-free book measurement use
+Acceptance requires that the existing fair-value example and one model-free book measurement use
 the same runner; adding a strategy requires no edits to feed/account/report code.
 Explicit adapter capability checks reject unsupported order types. Golden replay
 fixtures protect behavior during refactoring; no universal venue abstraction upfront.
@@ -271,16 +222,16 @@ Define ordering across feeds, timer generation, late-event policy, bounded buffe
 and reconnect behavior. Persist the exact consumed sequence for offline replay;
 do not assume an offline timestamp merge reproduces an online arrival sequence.
 
-Done: a captured paper session reproduces decisions and ledger offline, including
+Acceptance requires that a captured paper session reproduces decisions and ledger offline, including
 a forced feed interruption. No credentials or broker order client are reachable
 from this mode. Health state, pending exposure, and run status are visible.
 Dependencies: P-01–P-09 and P-11.
 
 ### P-11 — Process lifecycle and recorder supervision (M)
-P-11a [clean stop on SIGTERM and SIGHUP](tickets/P-11a-shutdown-signals.md) done 2026-12-30 for the lab
-recorder. P-11b [the core stops on failure, and connections have time limits](tickets/P-11b-core-exit.md)
-done 2026-12-30. Remaining: Ctrl-C for the core, deadlines inside the reactor, the lab's
-WebSocket upgrade, bounded queues, and session health results.
+[P-11a](tickets/P-11a-shutdown-signals.md) covers clean lab recorder shutdown on SIGTERM and SIGHUP. P-11b [the core stops on failure, and connections have time limits](tickets/P-11b-core-exit.md)
+done 2026-12-30. **READY** [P-11d](tickets/P-11d-lab-upgrade.md) covers the
+lab WebSocket upgrade. Core signals, reactor deadlines (P-11c), established
+socket writes, bounded queues and session health remain open.
 
 Evidence: recorder errors retry but do not produce a full session health/completion result.
 
@@ -289,7 +240,7 @@ shutdown/flush/join, and report completion versus degraded/incomplete sessions.
 Monitor usable market updates separately from socket heartbeats. Bound retained
 windows/fills or stream them to result storage for long runs.
 
-Done: injected worker failure, disk failure, stop request, and prolonged silence
+Acceptance requires that injected worker failure, disk failure, stop request, and prolonged silence
 terminate or degrade explicitly without a hung process. Logs finalize when possible;
 memory/queue size stays bounded in a sustained synthetic run.
 Dependencies: P-02, P-06; integrate before P-10 completion.
@@ -369,19 +320,19 @@ P-08. This backlog does not itself initiate a funded trial.
 
 ## Execution order and release checkpoints
 
-1. **E-01a follow-up** Pilot assessed. Offline correction at `f12ca6c`
-   verified by QR-001. Original data deleted. PE-REQ-001 in Quant's
-   `138292c:quant/tickets/QR-001.md` describes historical coverage and
-   recovery requirements for planning only. No new collection scheduled.
-2. **First reliability slice:** P-01, P-02 and the P-07a synthetic demo
-   implemented on the platform branch. Review before main integration.
-3. **Trustworthy replay:** P-03/P-06, then P-04/P-05, and P-08. Gate: a fixed
-   session produces reconcilable results with explicit gaps and assumptions.
-4. **Reusable engine:** finish P-07, P-09, and P-11, then P-10. Gate: two
-   distinct experiments run through shared interfaces; live paper replays exactly.
-5. **Broaden from demand:** P-12/P-13/P-14 as needed for selected ideas. A viewer
-   can move earlier once results are stable. P-15 items are individually scoped.
-6. **Optional funded execution:** L-01–L-04, only if that becomes the chosen goal.
+1. **Complete stages.** #2 and #5 integrated the earlier validation, demo,
+   audit, outcome, ledger and shutdown stages. #6 closed KL-01c under an
+   assumed fee. #10 closed the six stages in the [review](PLATFORM_SPRINT.md#what-closed).
+2. **Next sprint.** Follow the [dispatch order](PLATFORM_SPRINT.md#dispatch-order).
+   The reporting chain ends with a sweep that rejects an absent half.
+   Independent tracks cover retention, replay parity and a bounded upgrade.
+3. **Trustworthy runs.** Resolve P-03/P-04 precision, per-market eligibility
+   and the rest of P-08. A frozen run must reproduce its inputs and outputs.
+4. **Reusable engine.** Finish remaining P-07/P-11 work and P-09 before
+   P-10. Two different experiments must share a runner, and an online paper
+   session must replay its consumed event order.
+5. **Later work.** Pull P-12–P-15 from specific research needs.
+   L-01–L-04 stay deferred pending a separate funded-execution decision.
 
 Defer a custom lock-free/memory-mapped queue, packet-level latency optimization,
 many venues, distributed workers, advanced prediction models, and a hosted UI.
