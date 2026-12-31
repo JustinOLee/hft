@@ -1,6 +1,6 @@
 # Platform state
 
-**As of 2026-12-30**, for the revision containing this file. Owner: Platform
+**As of 2026-12-31**, for the revision containing this file. Owner: Platform
 Engineering Manager.
 
 Update this page when a pull request merges, a correctness issue is found or fixed,
@@ -17,7 +17,8 @@ assumptions visible. Input checks, separate result types, and the paper ledger a
 in place. Replay accounts for consumed depth, order arrivals, maker queue
 scenarios and named fees. See the [PR #10 review](tickets/PR-10-review.md)
 for the timing and quantity regressions covered.
-KL-01 recommends shelving the tested taker rule under its fee assumption.
+[Next sprint](PLATFORM_SPRINT.md) targets measured gap exposure, verifiable
+retained inputs and structured sweep results. KL-01 recommends shelving the tested taker rule under its fee assumption.
 
 No trading strategy has shown an edge after fees. That is a valid result, not a
 defect to fix ([research journal](RESEARCH.md)).
@@ -49,7 +50,7 @@ The offline suites use synthetic data. GitHub checks x86-64 on each pull request
 
 | Issue | Consequence | Fix |
 | --- | --- | --- |
-| Resting simulated orders are dropped during data gaps and crossed books | Real orders could still fill at bad prices, so maker results can look too good. Check `dropped_orders` and `crossed_books` | P-05, open |
+| Resting simulated orders are dropped during data gaps and crossed books | Real orders could still fill at bad prices, so maker results can look too good. Check `dropped_orders` and `crossed_books` | [P-05d](tickets/P-05d-gap-exposure.md) measures discarded exposure |
 | The Kalshi fee (0.07) was never verified | After-fee Kalshi results, KL-01 included, depend on it | P-03, open |
 
 ## What has been checked, and how far
@@ -73,7 +74,13 @@ The offline suites use synthetic data. GitHub checks x86-64 on each pull request
 
 | Need | Blocks | Owner |
 | --- | --- | --- |
-| Retention plan for recordings | New BRTI and book collection | Platform and Quantitative Research |
+| No verified independent restore of normalized KL-01 inputs | Recovery after loss. Future captures also need a retention plan | Platform P-06b/c, Quant and storage owner |
+| Core comparison accepts matching prefixes | Exact replay certification | Platform P-07c |
+| No explicit Quant modules in CI | Automatic Quant coverage | Platform P-07d after #9 |
+| No total lab WebSocket upgrade deadline | Bounded recorder startup | Platform P-11d |
 | Recordings s1–s3 are not in the repository | Reanalysis; confirm they still exist | User |
 
-QR-001 (which index samples enter settlement) is open on `codex/qr-001`.
+[QR-001b](../quant/tickets/QR-001b.md) is independently reviewed on
+[PR #9](https://github.com/JustinOLee/hft/pull/9), pending integration at
+planning time. It covers a replacement historical sample. Rounding and tie
+rules and the original eight hours remain unresolved.

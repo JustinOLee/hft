@@ -48,6 +48,12 @@ managers scope the work, resolve design questions and independently review
 the result. When a manager implements a change, choose another reviewer.
 The assigning manager records the owner, reviewer, branch and current status
 before work starts. A READY ticket still needs an explicit assignment.
+Put **Claude handoff approval** near the top of every Claude ticket, plan
+and brief. Use APPROVED with approver, scope and decision reference, or
+PENDING APPROVAL or BLOCKED with the decision or dependency and its owner.
+Honor existing approvals within their scope. Track readiness, assignment,
+permission to start and merge approval separately. A worker must be able
+to act from the written scope and inputs without the manager's chat history.
 This default does not authorize workers to delegate their own assignments.
 
 Before editing, establish:

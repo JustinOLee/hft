@@ -61,5 +61,5 @@ with Python 3.12.3. No Rust files changed.
   venue fee assumption remain unverified. QR-001 remains open.
 - Quant re-reviewed `1665a03`, reproduced the five decision tests, checked
   the retained output hash and reported no remaining blockers. Platform
-  clarified the near-close fallback in the report. User approval and
-  integration verification remain pending.
+  clarified the near-close fallback in the report. [PR #6](https://github.com/JustinOLee/hft/pull/6)
+  merged into main at `249a996`. The reported fee and live-book limitations remain.
