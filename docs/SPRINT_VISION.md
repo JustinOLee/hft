@@ -51,7 +51,7 @@ changed. See [Roles](ROLES.md).
 | **Cancelled** | More queue models in P-05 | We have no real fills to compare them with |
 | **Cancelled** | New taker-signal studies on 15-minute BTC markets | [Outside](https://github.com/RINNECODER/timestral-research) [work](https://github.com/kailenvyas121/crypto-prediction-market-fair-value) found no reliable edge after fees. KL-01 agrees, under an unverified fee. A priority call, not proof |
 | **Not started** | A study of maker profit | Two unreviewed Kalshi projects measured losses with realistic queues ([one](https://github.com/Sadat246/Kalshi-Quote-Control), [two](https://github.com/carsonturnr/manta-markets)). They did not test Polymarket |
-| **Not scheduled** | QR-004 confirmation, QR-006 | Reopen only if QR-004c shows a useful gain |
+| **Closed** | QR-004b, QR-004 confirmation, QR-006 | [QR-004c](../quant/qr004/VOLATILITY_RESULT.md) found about a tenth of the smallest useful gain |
 
 Everything not listed keeps its place in the [Platform](PLATFORM_BACKLOG.md) and [Quant](../quant/BACKLOG.md)
 backlogs. Four finished Discovery branches (D01a, D04a, D07a, D09a) sit on a Discovery plan that is not on `main`.
