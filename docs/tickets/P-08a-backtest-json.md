@@ -2,6 +2,8 @@
 
 **Approved** in the [sprint plan](../SPRINT_VISION.md). The PM reviews and merges.
 
+**Built 2026-12-31.** The PM compared JSON with the text output for nine configs on the retained recording: every pair agreed.
+
 P1 · Rust reporting, Sonnet · Branch `claude/p08a-backtest-json` · After P-05d and P-01b.
 
 **Prior art:** outcometick fingerprints code, settings and data. BORROW later; our audit command already hashes inputs.

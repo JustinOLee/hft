@@ -78,6 +78,7 @@ reactor logs each action *before* carrying it out.
 | `lab/source.rs` | Read one file strictly: order, sequence, end marker, cut-off tails | `Source::next` |
 | `lab/merge.rs` | Merge a session's files into one time-ordered stream | `MergedReader` |
 | `lab/validate.rs` | Reject malformed messages before the simulator sees them | `message` |
+| `lab/results.rs` | Write `backtest --json`: one versioned object with a full-precision result per config. Its header lists every field | `write` |
 | `lab/audit.rs` | Print a manifest: file hashes, settings, coverage, exclusions | `run` |
 | `lab/sim.rs` | Simulator: spot, windows, simulated orders, scoring | `Sim::update_parsed`, `evaluate` |
 | `lab/assumptions.rs` | Named fee schedules, the one supported contract, comparing recorded fees with the run's | `Fees`, `check_contract` |
