@@ -25,9 +25,15 @@ on x86-64 Ubuntu 24.04. From the repository root, with `LAB_FIRST_WINDOW` and
 ```sh
 cargo +1.100.1 test --locked --offline
 python3 -B -m unittest discover -s research -p 'test_*.py'
+scripts/test_python.sh
 sh discovery/scripts/check.sh
 sh discovery/scripts/test-packet.sh
 ```
+
+`scripts/test_python.sh` runs every other Python test. It finds tracked
+`test_*.py` files outside `research/` and runs each one separately, so
+`git add` a new test file before running it. Tests import from the repository
+root, for example `from quant.qr003 import paired`.
 
 ## Replay a synthetic disconnect
 
