@@ -75,6 +75,7 @@ the coordinator. Continue independent read-only investigation where useful.
 - `quant/`: Quantitative Research records and reference calculations where present.
 - `docs/ARCHITECTURE.md`: how the code fits together and where to extend it.
 - `docs/PLATFORM_STATE.md`: what works, known defects, and pending reviews.
+- `docs/ACCOMPLISHMENTS.md`: what the project achieved, with evidence. The PM updates it each sprint.
 - `docs/decisions/`: why major engineering choices were made.
 - `docs/PLATFORM_BACKLOG.md`: priorities, capability inventory, and dependencies.
 - `docs/SPRINT_VISION.md`: current sprint, its approval, and backlog changes.
