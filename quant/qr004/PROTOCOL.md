@@ -179,6 +179,9 @@ is wrong by a constant factor and the challenger's is right apart from 9% noise:
 | 1.5 | 0.00056 | 0.00075 | 5,900 |
 | 2.0 | 0.00190 | 0.00122 | 1,400 |
 
+The 1.5 row lets the forecast be wrong but not the spread of strikes. When both move together the improvement is
+about 0.0004 ([VOLATILITY.md](VOLATILITY.md)).
+
 A perfect forecast would score about 0.012 in this setting. **So the exploratory run will
 probably be inconclusive**, even if the challenger helps moderately. An inconclusive
 result there is not evidence against it. The table treats markets as independent;
