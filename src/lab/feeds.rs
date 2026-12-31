@@ -28,12 +28,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tungstenite::{Message, WebSocket};
+use tungstenite::Message;
 
 use crate::eventlog::{now_nanos, EventLog};
 use crate::http;
-use crate::net::{self, TlsStream};
+use crate::net;
 use crate::Error;
+
+mod upgrade;
+use upgrade::Ws;
 
 pub const SESSION_CONN: u64 = 0;
 pub const COINBASE_CONN: u64 = 10;
@@ -58,12 +61,13 @@ pub const ALL_FEEDS: &[&str] = &["coinbase", "kraken", "polymarket"];
 // is safe to do inside a signal handler.
 //
 // An in-flight blocking call must return before its worker can see the flag.
-// WebSocket reads time out after 1 s, and connecting, TLS handshakes and HTTP
-// requests have limits of 10 to 30 s (net.rs). DNS, the WebSocket upgrade and
-// WebSocket writes have none, so a silent server can still hold a worker. A second Ctrl-C, or a second
-// SIGTERM, therefore kills the process (SA_RESETHAND), leaving any unfinished
-// log without its feed_end and gzip trailer. SIGHUP never does: closing one
-// terminal can deliver it twice, from the kernel and from the shell.
+// WebSocket reads time out after 1 s. Connecting, TLS handshakes, HTTP requests
+// (net.rs) and the WebSocket upgrade (feeds/upgrade.rs) have limits of 10 to
+// 30 s. DNS and writes to an open WebSocket have none, so those can still hold
+// a worker. A second Ctrl-C, or a second SIGTERM, therefore kills the process
+// (SA_RESETHAND), leaving any unfinished log without its feed_end and gzip
+// trailer. SIGHUP never does: closing one terminal can deliver it twice, from
+// the kernel and from the shell.
 static STOP: AtomicBool = AtomicBool::new(false);
 
 /// `eprintln!` panics if the write fails, and after a hangup every write to the
@@ -267,17 +271,9 @@ fn keep_running(
     Ok(())
 }
 
-type Ws = WebSocket<TlsStream>;
-
 fn ws_connect(log: &mut EventLog, conn: u64, host: &str, path: &str) -> Result<Ws, Error> {
     let tls = net::tls_connect(log, conn, host)?;
-    let url = format!("wss://{host}{path}");
-    let (ws, resp) = tungstenite::client::client(url.as_str(), tls).map_err(|e| format!("ws upgrade: {e}"))?;
-    log.write(conn, "ws_open", json!(resp.status().as_u16()))?;
-    // Wake up at least once a second even if nothing arrives, so we can
-    // check the deadline, send pings, and notice a new 5-minute window.
-    ws.get_ref().sock.set_read_timeout(Some(Duration::from_secs(1)))?;
-    Ok(ws)
+    upgrade::open(log, conn, tls, &format!("wss://{host}{path}"), upgrade::LIMIT)
 }
 
 fn ws_send(log: &mut EventLog, conn: u64, ws: &mut Ws, text: String) -> Result<(), Error> {
@@ -783,6 +779,31 @@ mod tests {
             event(name, log)
         }
 
+        /// Every connection's server finishes TLS, then never answers the
+        /// upgrade request.
+        fn stalled(name: &str, log: &mut EventLog, deadline: Option<Instant>) -> Result<(), Error> {
+            use crate::net::tests::{tls_pair, TempLog};
+            use upgrade::tests::{stall, Ended};
+            let mut attempts = 0;
+            keep_running(COINBASE_CONN, name, log, deadline, |log, _| {
+                attempts += 1;
+                mark(&dir(), &format!("attempt-{attempts}"));
+                // `tls_pair` logs under the core's connection number, which has
+                // no place in a feed's file.
+                let (mut setup, _file) = TempLog::new("up-stop");
+                let (tls, server) = tls_pair(&mut setup, stall(|| mark(&dir(), "asked")));
+                let result = upgrade::open(log, COINBASE_CONN, tls, "wss://localhost/", Duration::from_secs(3));
+                if stopping(None) {
+                    mark(&dir(), "stopped-during-upgrade");
+                }
+                let result = result.map(|_| ());
+                if server.join().unwrap() == Ended::ClientHungUp {
+                    mark(&dir(), "client-hung-up");
+                }
+                result
+            })
+        }
+
         /// `record_with` must leave dispositions as it found them.
         fn check_restoration(dir: &str) {
             for (signal, _) in STOP_SIGNALS {
@@ -846,6 +867,7 @@ mod tests {
                     record_with(&dir, None, &feeds(ALL_FEEDS), noisy).unwrap()
                 }
                 "restore" => check_restoration(&dir),
+                "upgrade" => record_with(&dir, None, &feeds(&["coinbase"]), stalled).unwrap(),
                 "stuck" => record_with(&dir, None, &feeds(&["coinbase", "kraken"]), stuck).unwrap(),
                 _ => {
                     // Join order puts the healthy, unbounded feed first.
@@ -1026,6 +1048,27 @@ mod tests {
             run.signal(libc::SIGTERM);
             assert_eq!(run.exit().signal(), Some(libc::SIGTERM));
             assert!(read_back(run.path(), "kraken").is_err());
+        }
+
+        #[test]
+        fn a_stop_during_a_stalled_upgrade_finalizes_the_log() {
+            let mut run = Run::start("upgrade");
+            run.await_file("asked");
+            run.signal(libc::SIGTERM);
+            assert!(run.exit().success());
+            for name in ["stopped-during-upgrade", "client-hung-up", "returned"] {
+                assert!(run.dir.join(name).exists(), "{name}");
+            }
+            assert!(!run.dir.join("attempt-2").exists());
+            // Only the feed_error: the websocket never opened.
+            let mut source = Source::open(&format!("{}/coinbase.log.gz", run.path())).unwrap();
+            let mut last = None;
+            while let Some(event) = source.next().unwrap() {
+                last = Some(event);
+            }
+            assert_eq!(source.coverage.events, 1);
+            let last = format!("{:?}", last.unwrap().kind);
+            assert!(last.contains("feed_error") && last.contains("ws upgrade: IO error: timed out"), "{last}");
         }
 
         #[test]
