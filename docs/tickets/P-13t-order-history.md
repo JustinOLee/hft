@@ -8,6 +8,16 @@ Owns `src/lab/sim.rs`, `src/lab/paper.rs`, new `src/lab/trace.rs`, `tests/trace.
 **Prior art:** HFTENGINE and outcometick show queue position and fills per order. Neither explains rejected
 orders. BORROW the idea, BUILD the record: it follows our own order rules.
 
+**Built 2026-12-31,** with four changes to the contract below, accepted by the PM:
+
+- `Trimmed` (new size, reason) records an order cut before it was sent. `Ended` can also be `OutOfCash`.
+- `Fill` holds the ledger's average price and fee in dollars, because one taker can buy at several prices.
+- Refused orders get a number too. No report shows these numbers.
+- Tests are in `sim.rs`: nothing outside the crate can reach the record until P-13a.
+
+**PM check:** a separate script checked 13,065 orders from 24 configs, on the retained recording and on a copy with lost connections, removed updates
+and silent prices. Every order added up and matched the report. No order there ended late or at market close, so those two rest on synthetic tests.
+
 ## Problem
 
 `Fill` has no order ID and does not say whether it was a taker or maker fill. Post-only rejections, cancels and bids

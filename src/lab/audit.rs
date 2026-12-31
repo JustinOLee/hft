@@ -24,6 +24,12 @@ fn git(args: &[&str]) -> Option<String> {
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+/// How far a replayed recording can be trusted, as every JSON result names it.
+pub(super) fn integrity(events: &MergedReader) -> &'static str {
+    let legacy = events.sources.iter().any(|s| !s.coverage.session_header && s.coverage.schema.is_none());
+    if events.cutoff_ns.is_some() { "incomplete" } else if legacy { "legacy_unverified" } else { "sequenced" }
+}
+
 pub(super) fn run(dir: &str, mut cfg: Config, allow_incomplete: bool) -> Result<(), Error> {
     cfg.verbose = false;
     let mut sim = Sim::new(cfg.clone())?;
@@ -33,14 +39,12 @@ pub(super) fn run(dir: &str, mut cfg: Config, allow_incomplete: bool) -> Result<
     events.replay(std::slice::from_mut(&mut sim))?;
     let report = sim.finish()?;
     let mut files = Vec::new();
-    let mut legacy = false;
     let mut errors = 0;
     for (s, digest) in events.sources.iter().zip(before) {
         if fingerprint(Path::new(&s.path))? != digest {
             return Err(format!("{} changed during audit", s.path).into());
         }
         let c = &s.coverage;
-        legacy |= !c.session_header && c.schema.is_none();
         errors += c.feed_errors;
         files.push(json!({"coverage":c, "bytes":digest.0, "sha256":digest.1}));
     }
@@ -59,7 +63,7 @@ pub(super) fn run(dir: &str, mut cfg: Config, allow_incomplete: bool) -> Result<
         "config": cfg, "sources": files, "maker_queue": report.maker_queue,
         "clock": "local event time, unix ns",
         "replay_cutoff_ns": events.cutoff_ns,
-        "integrity": if events.cutoff_ns.is_some() { "incomplete" } else if legacy { "legacy_unverified" } else { "sequenced" },
+        "integrity": integrity(&events),
         "feed_errors": errors, "exclusions": report.exclusions,
         "forecasts_scored": report.forecasts, "windows_with_results": report.windows,
         "official_results": report.official, "unsettled": report.unsettled,

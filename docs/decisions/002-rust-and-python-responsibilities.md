@@ -31,8 +31,8 @@ rules out a general rewrite, new services, or a database for the first milestone
 
 - Logic needed on both sides may be written twice. Test both against expected
   values worked out independently.
-- File formats are contracts. `research/sweep.py` still parses a printed table,
-  which is fragile (P-08).
+- File formats are contracts. `research/sweep.py` reads the versioned
+  `backtest --json` result and checks all of it (P-08a, P-08b).
 - Python code must not become a second trading path.
 
 ## Revisit when
