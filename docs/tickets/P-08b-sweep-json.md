@@ -9,6 +9,9 @@ P1 · Python CLI, Sonnet · Branch `claude/p08b-sweep-json` · After P-08a.
 The retained session has no planned end, so `sweep.py` needs `--hours` for it, and its test half has no official result.
 Prove this ticket on synthetic sessions.
 
+**Market counts are not per half.** `windows`, `official`, `estimated`, `conflicting`, `unknown`, `unmatched` and the book-update counts cover the
+whole recording in both halves. Don't show them as train or test counts. The field list is at the top of `src/lab/results.rs`.
+
 ## Problem and scope
 
 Read AGENTS.md, decisions 002 and 004, `research/sweep.py` session_span,
