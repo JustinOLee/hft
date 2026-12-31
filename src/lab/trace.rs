@@ -8,7 +8,6 @@
 //! last `Trimmed`. Its fills plus what `Ended` says was left equal that size.
 //!
 //! Turn it on with `Sim::record_orders`, read it from `Sim::finish_with_orders`.
-#![allow(dead_code)] // `hft lab explain` (P-13a) will be the first command to read it
 
 use crate::lab::strategy::Outcome;
 
