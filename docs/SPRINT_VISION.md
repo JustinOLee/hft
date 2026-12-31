@@ -2,7 +2,7 @@
 
 **Approval.** On 2026-12-31 the user asked the Claude project manager (PM) to write this plan, change the
 backlogs of all three departments to match it, have a fresh agent review it, and assign agents to the sprint. The PM may
-merge the seven branches finished in the last sprint and the simulator fixes after a final review. This is the one
+merge the branches finished in the last sprint and every ticket below, once each passes the PM's review and CI. This is the one
 approval record for the sprint. Tickets link here instead of repeating it.
 
 **Not approved:** orders, spending, new accounts, new recordings, cloud storage, X access, or running outside code
