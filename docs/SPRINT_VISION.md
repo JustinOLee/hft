@@ -6,7 +6,8 @@ merge the branches finished in the last sprint and every ticket below, once each
 approval record for the sprint. Tickets link here instead of repeating it.
 
 **Not approved:** orders, spending, new accounts, new recordings, cloud storage, X access, or running outside code
-(including `restic`, NautilusTrader and outcometick). Each needs its own answer from the user.
+(including `restic` and NautilusTrader). The user later approved one isolated outcometick comparison
+under the limits in [P-05g](tickets/P-05g-second-opinion.md).
 
 ## Where we are going
 
@@ -74,6 +75,9 @@ They stay unmerged until the user decides whether to publish that plan.
 | 4 | QR-004c Stage B | One scored run on the retained index hours | S | A results page |
 | Stretch | P-08c | Prices 1, 10 and 60 s after each fill, and the baseline | M | After P-13a |
 
+**Follow-up after P-13t.** [P-05g](tickets/P-05g-second-opinion.md) measured about 81% taker agreement
+against a 99% target. Maker fills remain unvalidated.
+
 **Small data, honest claims.** The retained Polymarket recording is 15 minutes long, with two official results. It can
 show that the software works, not that a strategy does. Sweeps are proved on synthetic sessions.
 
@@ -85,7 +89,6 @@ show that the software works, not that a strategy does. Sweeps are proved on syn
 | Make a second, private copy of the KL-01 data? | Protection against losing the VM |
 | A longer Polymarket recording, once its terms are read? | Any comparison of strategies |
 | X access, if X permits our use | Automatic collection from X |
-| Run outcometick offline, without network or keys? | A second opinion on our simulator |
 
 ## Data terms
 
