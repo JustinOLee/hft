@@ -14,7 +14,6 @@ market: how it settled, what was excluded and why, and one short paragraph per o
 
     Order 14  bid 5.00 Up at 0.40
       sent 12:01:03.100, live 12:01:03.200 with 4.00 ahead
-      trade of 6.00 ignored: the bid had been live for only 50 ms
       trade of 5.00: 4.00 went to the queue, 1.00 to us
       cancelled 12:01:09.200 with 4.00 unfilled
 
