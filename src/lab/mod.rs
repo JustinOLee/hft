@@ -2,6 +2,7 @@
 //!
 //!   hft lab record [--minutes N] [--feeds a,b] [DIR]   save live public data
 //!   hft lab backtest [-v] [--allow-incomplete] DIR CONFIG...     run each config over DIR
+//!   hft lab backtest --json [--allow-incomplete] DIR CONFIG...   the same as JSON (results.rs)
 //!   hft lab export [--allow-incomplete] DIR CONFIG > out.csv     one CSV row per evaluation
 //!   hft lab audit [--allow-incomplete] DIR CONFIG   JSON manifest of inputs and exclusions
 //!
@@ -18,6 +19,7 @@
 //!     pmbook.rs    the Polymarket order books
 //!     strategy.rs  look at it all, decide what to buy
 //!     paper.rs     fill orders against the real book, with fake money
+//!   results.rs     backtest results as one versioned JSON object
 //!   config.rs    every lever, loaded from a JSON file (see lab/configs/)
 //!   assumptions.rs  named fee schedules and the one supported contract
 //!
@@ -34,13 +36,14 @@ pub mod sim;
 pub mod strategy;
 pub mod vol;
 mod validate;
+mod results;
 mod source;
 mod audit;
 
 use crate::eventlog::now_nanos;
 use crate::Error;
 
-const USAGE: &str = "usage: hft lab record [--minutes N] [--feeds coinbase,kraken,polymarket] [DIR]\n       hft lab backtest [-v] [--allow-incomplete] DIR CONFIG.json...\n       hft lab export [--allow-incomplete] DIR CONFIG.json > out.csv\n       hft lab audit [--allow-incomplete] DIR CONFIG.json";
+const USAGE: &str = "usage: hft lab record [--minutes N] [--feeds coinbase,kraken,polymarket] [DIR]\n       hft lab backtest [-v] [--allow-incomplete] DIR CONFIG.json...\n       hft lab backtest --json [--allow-incomplete] DIR CONFIG.json...\n       hft lab export [--allow-incomplete] DIR CONFIG.json > out.csv\n       hft lab audit [--allow-incomplete] DIR CONFIG.json";
 
 pub fn cli(args: &[String]) -> Result<(), Error> {
     match args.first().map(String::as_str) {
@@ -67,19 +70,21 @@ pub fn cli(args: &[String]) -> Result<(), Error> {
         Some(mode @ ("backtest" | "audit" | "export")) => {
             let mut verbose = false;
             let mut allow_incomplete = false;
+            let mut json = false;
             let mut rest = Vec::new();
             for arg in &args[1..] {
                 match arg.as_str() {
                     "-v" if mode == "backtest" => verbose = true,
                     "--allow-incomplete" if !allow_incomplete => allow_incomplete = true,
+                    "--json" if mode == "backtest" && !json => json = true,
                     a if !a.starts_with('-') => rest.push(arg),
                     _ => return Err(USAGE.into()),
                 }
             }
             let [dir, configs @ ..] = rest.as_slice() else { return Err(USAGE.into()) };
-            if configs.is_empty() { return Err(USAGE.into()); }
+            if configs.is_empty() || (json && verbose) { return Err(USAGE.into()); }
             if mode == "backtest" {
-                return backtest(dir, configs, verbose, allow_incomplete);
+                return backtest(dir, configs, verbose, allow_incomplete, json);
             }
             let [cfg] = configs else { return Err(USAGE.into()) };
             if mode == "audit" {
@@ -123,14 +128,19 @@ fn resolved(path: &str) -> Result<config::Config, Error> {
     Ok(cfg)
 }
 
-fn backtest(dir: &str, configs: &[&String], verbose: bool, allow_incomplete: bool) -> Result<(), Error> {
+const FRONT_QUEUE_NOTE: &str = "maker results with maker_queue=front assume first place in line (hopeful); set maker_queue to \"back\" for the cautious case.";
+
+fn backtest(dir: &str, configs: &[&String], verbose: bool, allow_incomplete: bool, json: bool) -> Result<(), Error> {
     let mut sims = Vec::new();
+    let mut resolved_configs = Vec::new();
     // Whether any maker result below is the hopeful one.
     let mut first_in_line = false;
     for path in configs {
         let mut cfg = resolved(path)?;
-        cfg.verbose |= verbose;
+        // In JSON mode stdout holds the document alone.
+        cfg.verbose = !json && (cfg.verbose || verbose);
         first_in_line |= cfg.strategy == "fair_value_maker" && cfg.maker_queue == "front";
+        resolved_configs.push(cfg.clone());
         sims.push(sim::Sim::new(cfg)?);
     }
     let mut events = merge::MergedReader::open_dir(dir, allow_incomplete)?;
@@ -138,6 +148,13 @@ fn backtest(dir: &str, configs: &[&String], verbose: bool, allow_incomplete: boo
     let reports: Vec<sim::Report> = sims.into_iter().map(|s| s.finish()).collect::<Result<_, _>>()?;
 
     warn_fee_mismatch(reports.iter().map(|r| r.fee_mismatch).max().unwrap_or(0));
+    if json {
+        if first_in_line {
+            eprintln!("{FRONT_QUEUE_NOTE}");
+        }
+        let out = &mut std::io::stdout().lock();
+        return results::write(out, audit::integrity(&events), events.cutoff_ns, &resolved_configs, &reports);
+    }
     if let Some(ns) = events.cutoff_ns {
         println!("INCOMPLETE: replay stopped at {ns} ns");
     }
@@ -155,7 +172,7 @@ fn backtest(dir: &str, configs: &[&String], verbose: bool, allow_incomplete: boo
     }
     println!("\nbrier: 0 = perfect, 0.25 = coin flip. 'brier' is our model, 'market' is the Up mid price.");
     if first_in_line {
-        println!("maker results with maker_queue=front assume first place in line (hopeful); set maker_queue to \"back\" for the cautious case.");
+        println!("{FRONT_QUEUE_NOTE}");
     }
     Ok(())
 }
