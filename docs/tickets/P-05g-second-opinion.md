@@ -42,3 +42,18 @@ Agreement does not show that either matches real trading: both could share a wro
 
 `docs/tickets/P-05g-second-opinion.md` with the result and a table of differences by cause, and our own scripts in `research/crosscheck/`,
 which must run without outcometick's code in the repository.
+
+## Fixed before seeing any fill, 2026-12-31
+
+- **Orders:** `research/crosscheck/orders.py`, seed 20261231, run on the events from `convert.py`. It makes 723 orders:
+  383 takers, 340 post-only bids, 340 cancels. The list has SHA-256
+  `4d4b13e100e5f931af14da19bef75a456110c249134c718138cf723aae54a929`. About 30% of the wishes became no order, because
+  one side of the book was empty 30% of the time (outcome nearly certain).
+- **Same settings in both:** 100 ms for orders and cancels, taker fee rate 0.05, maker fee 0, no cash or share limit, the recorder's
+  clock in nanoseconds, no outdated updates, no order within 3 s of a reconnect.
+- **Maker runs:** ours with `front` and with `back`. Outcometick with its 800 ms trade window off (matched), and on (as shipped).
+- **A taker matches** when both fill it or neither does, sizes differ by at most 0.01 share per price level bought (we trade whole
+  hundredths) and average prices by at most $0.0001. Exact matches are also counted. The 99% is of takers filled by either side.
+- **A maker matches** when it has the same end (filled, rejected or not) and the same fills at the same times, within 0.01 share each.
+- **A cause counts** when changing that one rule in `model.py`, a separate small simulator, moves the order's result. `model.py`
+  must first give every fill of both simulators. A difference it cannot reproduce is unexplained.
