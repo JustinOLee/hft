@@ -56,7 +56,7 @@ or report engine. It does not mean supporting every asset class or venue upfront
 | Lab replay | Stable merge of per-feed logs; multiple configurations share a parse pass | Strict time and sequence checks, opt-in recovery for cut-off tails, legacy completeness unverified |
 | Models and decisions | Point/average probability models, EWMA volatility, selectable spot source, `none`, `always_up`, fair-value taker/maker | Binary BTC assumptions embedded in simulator and strategy view |
 | Paper execution | Event-time arrivals, consumed depth, front/back queues, integer maker quantities, reserved cash and early settlement | Buy-only intents, simplified priority, floating-point money |
-| Evaluation | P&L/fee/fill summary, Brier scores, per-evaluation CSV, Python history analysis and train/test sweeps | Named lab fee schedules and audit evidence exist. Sweeps still parse text and there is no complete run artifact |
+| Evaluation | P&L/fee/fill summary, Brier scores, per-evaluation CSV, Python history analysis and train/test sweeps | Named lab fee schedules and audit evidence exist. Sweeps read checked JSON results; there is no complete run artifact |
 | Tests | 184 Rust and 57 Python tests passed on #10 plus Discovery checks | Research discovery omits Quant modules. Offline tests cannot establish venue behavior |
 
 Primary code: [entry points](../src/main.rs), [core state](../src/sm.rs),

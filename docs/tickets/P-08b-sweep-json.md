@@ -2,6 +2,8 @@
 
 **Approved** in the [sprint plan](../SPRINT_VISION.md). The PM reviews and merges.
 
+**Built 2026-12-31.** On the retained recording the PM matched all 82 table rows to the raw JSON, and 104 corrupted results were all refused.
+
 P1 · Python CLI, Sonnet · Branch `claude/p08b-sweep-json` · After P-08a.
 
 **Prior art:** none needed. This replaces our own text parsing.
