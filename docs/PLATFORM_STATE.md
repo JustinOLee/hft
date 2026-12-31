@@ -32,7 +32,7 @@ defect to fix ([research journal](RESEARCH.md)).
 | Place and cancel one order | Works | One 1-cent order in prod, 2026-11-21 |
 | Market making, positions, risk limits | Not built | L-01, L-02 |
 | Lab recording: Coinbase, Kraken, Polymarket | Works, with gaps | Short reconnect gap at each five-minute boundary |
-| Lab backtest, export, audit, sweeps | Works, with the issues below | Unit and command-line tests; not proof of realistic fills |
+| Lab backtest (text or JSON), export, audit, explain, sweeps | Works, with the issues below | Unit and command-line tests; not proof of realistic fills |
 | Stopping a recording with Ctrl-C | Works | 15-minute live recording on 2026-12-30, plus tests |
 | Finishing a recording when the VM stops or the terminal closes | Works offline | Tests send real signals to fake feeds; not tried on a real VM stop |
 | Replaying a cut-off recording | Works with `--allow-incomplete` | [Recovery rules](tickets/P-06-integrity.md#prefix-recovery) |

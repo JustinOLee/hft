@@ -49,6 +49,9 @@ For the strategy ideas themselves, see [STRATEGIES.md](STRATEGIES.md).
    train column and a test column from one pass.
 3. **Export** for analysis: `hft lab export DIR CONFIG > out.csv` writes
    one row per evaluation (model, spot, both books' tops).
+   **Explain** one market: `hft lab explain DIR CONFIG --market START` tells
+   the story of every order. It trades only that market with the full
+   budget, so orders can differ from a run over the whole recording.
 4. **History**: `research/fetch_history.py` downloads 30+ days of
    minute-level prices and results; `research/analyze.py` runs model
    experiments on them. Results: [RESEARCH.md](RESEARCH.md).
