@@ -36,6 +36,7 @@ pub mod vol;
 mod validate;
 mod source;
 mod audit;
+mod trace;
 
 use crate::eventlog::now_nanos;
 use crate::Error;
