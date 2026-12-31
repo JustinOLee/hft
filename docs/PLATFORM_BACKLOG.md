@@ -1,5 +1,7 @@
 # Platform capabilities and development backlog
 
+> **2026-12-31:** the [current sprint plan](SPRINT_VISION.md) changes priorities here and replaces earlier approval labels.
+
 **Claude handoff approval — PENDING APPROVAL**
 
 The user owns the next-sprint handoff decision. See the

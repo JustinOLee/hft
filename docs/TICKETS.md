@@ -1,5 +1,7 @@
 # Active implementation tickets
 
+> **2026-12-31:** the [current sprint plan](SPRINT_VISION.md) changes priorities here and replaces earlier approval labels.
+
 Department managers maintain this index. Keep priorities in the departmental
 backlogs, requirements and evidence in [Markdown tickets](TICKET_TEMPLATE.md),
 and code discussion in the pull request. Use one status here per assignment.

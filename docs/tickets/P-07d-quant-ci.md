@@ -1,45 +1,30 @@
-# P-07d — Execute integrated Quant tests explicitly in CI
+# P-07d — CI finds and runs every Quant test by itself
 
-**Claude handoff approval — BLOCKED**
+**Approved** in the [sprint plan](../SPRINT_VISION.md). The PM reviews and merges.
 
-Quant must integrate PR #9 and confirm the offline modules. Platform must
-pin the combined revision and review the workflow scope before release.
-Unassigned. No permission to start or merge. Platform records those decisions separately.
+P1 · CI, Sonnet · Branch `claude/p07d-quant-ci`.
+Owns `.github/workflows/tests.yml`, new `scripts/test_python.sh` and the README's test commands.
 
-P1 · BLOCKED until [PR #9](https://github.com/JustinOLee/hft/pull/9)
-lands and Quant confirms the module list. Build specialist, Sonnet, proposed
-`claude/p07d-quant-ci`. Reference main `9d0052c` includes P-07b.
-Codex Platform owns [assignment](../TICKETS.md), workflow review and
-integration. Follow the [handoff](../PLATFORM_SPRINT.md#worker-handoff).
+**Prior art:** `unittest discover` finds nothing under `quant/`, which has no `__init__.py` files. pytest would find them but adds a
+dependency. BUILD: a short script.
 
-## Scope and contract
+This replaces the earlier version, which kept a list of modules by hand.
 
-Read AGENTS.md, [P-07b](P-07b-ci.md), README test commands,
-`.github/workflows/tests.yml` and the [pinned Quant plan](https://github.com/JustinOLee/hft/blob/da087f6e885924b5732b61963841681ee462b688/quant/BACKLOG.md).
-The Python job searches only research/. The proposed Quant packages may
-lack package markers. Explicit module names avoid silent zero-test passes.
+## Contract
 
-Own the Python job in `.github/workflows/tests.yml` and its matching
-commands in README only. Platform supplies an integrated SHA and checks
-each suite with Quant before enabling it. Add a named Quant step using
-Python 3.12 from the repository root. First module is
-`quant.qr001.test_replicate`. On each later integration, append
-`quant.qr002.test_inputs`, `quant.qr003.test_paired` and
-`quant.qr004.test_baseline` as their respective files land. Include all
-already integrated suites at launch. Future additions travel with the
-corresponding reviewed PR and Platform's workflow review. No optional
-imports, skip-if-missing guards or references to future files in CI.
+`scripts/test_python.sh` runs from the repository root, locally and in CI:
 
-## Acceptance and verification
+1. List tracked `test_*.py` files outside `research/`, which keeps its own command.
+2. Fail if none are under `quant/`.
+3. Fail if a tracked Python file outside that list and `research/` defines a `TestCase`.
+4. Run `python3 -B -m unittest FILE` for each file separately. Python 3.12 exits 5 for a file with no tests, so an empty file fails.
+5. Run them all, then report every failing file and exit nonzero.
 
-| ID | Check | Expected |
-| --- | --- | --- |
-| 1 | Clean checkout without data or secrets. Run `python3 -B -m unittest -v quant.qr001.test_replicate` plus other approved names on the same command | At least one named synthetic test from every enabled module passes. Reconcile names and counts with Quant. |
-| 2 | In scratch copies, introduce a failing test in each enabled module separately and remove one named module | Nonzero each time. Return exact failure diagnostics. No deliberate failure in Git. |
-| 3 | Inspect diff and rerun the existing research discovery command | Research still runs. No fixtures fetched, new dependencies, workflow triggers, permission, pin or timeout changes. README matches the job. |
-| 4 | Platform checks the reviewed workflow on the pushed commit | GitHub shows the Quant step and all three jobs green. Record URL, SHA and outstanding module names. |
+Keep the existing `python` job name, Python version check and research command.
 
-Return diff for manager review before any push. No test-code edits or
-separate jobs to mask unavailable modules. Keep this ticket open for
-follow-ups until all four approved suites have coverage. Quant runs new
-suites manually until integration.
+## Acceptance checks
+
+1. All 86 Quant tests run.
+2. In a scratch copy: no Quant files, an empty test file, a misnamed test file and a failing test each make it fail.
+3. A new correctly named test runs without editing any list.
+4. A file name with a space works.

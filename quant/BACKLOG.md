@@ -1,5 +1,7 @@
 # Quantitative Research sprint plan · 2026-12-31
 
+> **2026-12-31:** the [current sprint plan](../docs/SPRINT_VISION.md) changes priorities here and replaces earlier approval labels.
+
 ## Claude handoff approval — PENDING APPROVAL
 
 The user owns the decision to include the three proposed Claude handoffs

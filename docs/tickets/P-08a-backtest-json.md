@@ -1,17 +1,17 @@
 # P-08a — Give a sweep one versioned backtest result
 
-**Claude handoff approval — BLOCKED**
+**Approved** in the [sprint plan](../SPRINT_VISION.md). The PM reviews and merges.
 
-Platform must integrate P-05d, review the exclusion fields with Quant
-and supply the exact integrated revision before releasing the JSON contract.
-Unassigned. No permission to start or merge. Platform records those decisions separately.
+P1 · Rust reporting, Sonnet · Branch `claude/p08a-backtest-json` · After P-05d, P-01b and P-05e.
 
-P1 · BLOCKED by [P-05d](P-05d-gap-exposure.md) until Platform accepts the
-new exclusion fields and publishes an integrated SHA. Rust reporting
-specialist, Sonnet. Proposed `claude/p08a-backtest-json`, target main.
-Reference `9d0052c` includes P-03b, P-05c and P-06. Codex Platform owns
-[assignment](../TICKETS.md) and reviews with the Python consumer contract
-in [P-08b](P-08b-sweep-json.md). Use the [handoff](../PLATFORM_SPRINT.md#worker-handoff).
+**Prior art:** outcometick fingerprints code, settings and data. BORROW later; our audit command already hashes inputs.
+
+**Changes to the contract below, 2026-12-31.** These win where they differ:
+
+- `exclusions` also holds `outdated_updates`, `sequence_gaps`, `unsequenced_updates` and `late_trades_skipped`, next to `order_drops`.
+- Each result includes the resolved `config`, as audit does.
+- A shared integrity helper in `src/lab/audit.rs` may be edited so both commands use one classification.
+- P-08c may add fields later. Consumers ignore unknown ones.
 
 ## Problem and ownership
 

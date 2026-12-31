@@ -1,0 +1,32 @@
+# P-13a — Explain one market in plain text
+
+**Approved** in the [sprint plan](../SPRINT_VISION.md). The PM reviews and merges.
+
+P1 · Rust CLI, Sonnet · Branch `claude/p13a-explain` · After P-08a and P-13t.
+Owns new `src/lab/explain.rs`, `src/lab/mod.rs` and `tests/explain.rs`.
+
+**Prior art:** HFTENGINE replays fills visually. BUILD a text report first: smaller, testable, and it covers orders that never filled.
+
+## Outcome
+
+`hft lab explain [--allow-incomplete] DIR CONFIG --market START [--order N]` replays a recording and prints, for one
+market: how it settled, what was excluded and why, and one short paragraph per order in time order. Example:
+
+    Order 14  bid 5.00 Up at 0.40
+      sent 12:01:03.100, live 12:01:03.200 with 4.00 ahead
+      trade of 6.00 ignored: the bid had been live for only 50 ms
+      trade of 5.00: 4.00 went to the queue, 1.00 to us
+      cancelled 12:01:09.200 with 4.00 unfilled
+
+- Read only P-13t's record. No second copy of any order rule.
+- Every `Rejected` and `Ended` reason has a plain sentence. Adding a reason without one must not compile.
+- UTC times to the millisecond, shares to two decimals.
+- Unknown market or order: exit with an error that lists what exists. No orders: say so.
+- `--predict` prints the same history up to the moment an order goes live, then stops, so a learner can guess the result first.
+
+## Acceptance checks
+
+1. The demo recording's output matches a hand-checked file.
+2. One case per ending reason.
+3. Totals printed for a market equal P-08a's JSON for the same market range.
+4. Errors for a bad market, bad order and damaged recording.
