@@ -1,9 +1,30 @@
 # Quantitative Research sprint plan · 2026-12-31
 
+## Claude handoff approval — PENDING APPROVAL
+
+The user owns the decision to include the three proposed Sonnet handoffs
+in the next sprint. The prior replication has a separate decision.
+
+| Ticket | Claude handoff approval | Scope and decision owner |
+| --- | --- | --- |
+| [QR-001b](tickets/QR-001b.md) | **APPROVED** | Prior sprint only. The user and Claude PM confirmed offline replication to Platform. Quant recorded the assignment in `38aef3a` and delivery in `295bf2a`. No restart. |
+| [QR-002a](tickets/QR-002a.md) | **PENDING APPROVAL** | User decision on handing off synthetic cutoff and receipt checks. |
+| [QR-004 Stage A](tickets/QR-004.md) | **PENDING APPROVAL** | User decision on handing off synthetic settlement math and protocol design. |
+| [QR-003a](tickets/QR-003a.md) | **PENDING APPROVAL** | User decision on handing off synthetic paired scoring and day resampling. |
+| [QR-004b](tickets/QR-004b.md) | **BLOCKED** | Codex Quant must verify integrated dependencies, the combined fixture, a frozen protocol and private input access before proposing this empirical handoff. |
+
+**Assignment and start.** READY describes ticket completeness. The new
+tickets are unassigned. No start instruction has been issued. Codex Quant
+records each decision with its scope and source, then separately names the
+worker, worktree and exact revisions and issues the launch instruction.
+
+**Merge.** The user decides main integration separately after review.
+Neither PR #9 nor the planning PR has merge approval recorded here.
+
 Baseline `main` at `9d0052c0a0a7395d01d0469f032d7edb16846e64`.
 Quant owns the research decisions below. Platform coordinates the
 [shared registry](../docs/TICKETS.md). This is a planning snapshot.
-READY means an assignment can be issued. No worker has been launched by this plan.
+No worker has been launched by this plan.
 
 ## What closed
 
@@ -42,14 +63,15 @@ exploratory, even with a frozen protocol. No strategy advances to paper trading.
 | P1 READY | [QR-002a](tickets/QR-002a.md) · `claude/qr-002a` | Reconstruct one forecast input at the cutoff. Prevent unavailable or later observations entering a forecast. |
 | P1 READY | [QR-004 Stage A](tickets/QR-004.md) · `claude/qr-004a` | Derive the probability calculation and freeze the study choices before inspecting scores. |
 | P1 READY | [QR-003a](tickets/QR-003a.md) · `claude/qr-003a` | Check paired loss and day-level uncertainty independently of the model. |
-| P2 BLOCKED | [QR-004b](tickets/QR-004b.md) · `claude/qr-004b` | Quant releases only after #9 and all P1s are integrated, the combined fixture passes, protocol is pinned and retained inputs are accessible. Run a single exploratory comparison. |
+| P2 BLOCKED | [QR-004b](tickets/QR-004b.md) · `claude/qr-004b` | Reconsider the handoff after #9 and all P1s are integrated, the combined fixture passes, protocol is pinned and retained inputs are accessible. Run a single exploratory comparison. |
 
-P1 workers can proceed in parallel with disjoint files and synthetic tests.
+After separate launch instructions, P1 workers can run synthetic tests in
+parallel with disjoint files.
 Prefer Sonnet for each. Escalate a disputed derivation or timing contract
 to an independent Opus review if needed. Stagger CPU-heavy checks on the
 shared instance. Integrate QR-002a, QR-004, then QR-003a one at a time.
 Codex Quant reviews each diff, independently recalculates a boundary case,
-and runs all three suites together. Before releasing QR-004b, exercise the
+and runs all three suites together. Before proposing QR-004b, exercise the
 interfaces in memory on a flat path with price equal to strike and official
 Yes. Require 31 known, 29 remaining, both probabilities 1, paired loss
 difference 0, and no interval for one day. Delay the cutoff tick by 1 ms
@@ -61,9 +83,10 @@ in receipt mode and require no forecast. Record the combined SHA and checks.
   preserve](../docs/ARCHITECTURE.md), [decision 005](../docs/decisions/005-settlement-assumptions.md)
   and the ticket's named references. Follow the [assignment template](../docs/TICKET_TEMPLATE.md).
 - Target main. P1 code base is the full SHA above. Quant supplies a pinned
-  ticket revision separately, or a verified descendant containing the plan,
-  exact launch SHA and one clean isolated worktree per named branch. Check
-  status, HEAD, worktrees and local instructions first. No cross-worker imports
+  ticket revision and one clean isolated worktree per named branch. If
+  using an integrated descendant, record its exact SHA and recheck inputs
+  and scope before launch. Check status, HEAD, worktrees and local
+  instructions first. No cross-worker imports
   in P1. Confirm the registry assignment before work.
 - Python 3.12 standard library, offline only. Edit only listed files. No
   credentials, network, acquisition, order activity, shared schema changes,
@@ -81,7 +104,7 @@ in receipt mode and require no forecast. Record the combined SHA and checks.
   needs read-only access to three pinned JSON files and 144 verified compressed
   index hours. The existing local copy suffices if verified. A real restore
   requires separate coordination if it becomes unavailable. No trades needed.
-  Request explicit Quant unittest commands in CI as suites land. The current
+  Platform plans explicit Quant unittest commands in P-07d after #9. The current
   [workflow](../.github/workflows/tests.yml) discovers Python tests under
   `research/` only. Manual checks remain necessary.
 - **QR-005 quote availability → QR-006 incremental value.** Inventory existing
