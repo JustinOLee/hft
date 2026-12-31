@@ -64,8 +64,10 @@ other value is an error when the config is loaded.
 
 ## Facts and limits
 
-- In a real 15-minute recording, all 5,983 trade messages had different transaction
-  hashes, so one trade is not reported twice. It covers one short session.
+- Corrected 2026-12-31: this ticket said that all 5,983 trade messages of a real 15-minute
+  recording had different transaction hashes. They are all blank there, so hashes say nothing
+  about duplicates. Trade sizes do: they add up to the book decreases that follow them
+  ([P-05e](P-05e-late-trades.md)), so no trade was reported twice in that session.
 - Neither case is a proven bound. Orders dropped in data gaps, buyers who would react to
   our bid, and hidden information about who trades with us can make reality worse.
   Say "cautious" and "hopeful", not "minimum" and "maximum".

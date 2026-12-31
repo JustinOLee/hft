@@ -1,48 +1,48 @@
 # P-05e — A trade that happened before our bid cannot fill it
 
-**Claude handoff approval — APPROVED.** The user approved building this fix on 2026-12-31 and
-merging it after the Claude PM's final review.
+**CLOSED, NOT BUILT, 2026-12-31.** The user approved building this fix. The measurement the ticket
+asked for found no late trade message, so the Claude PM closed it without code. A setting that is off
+by default would be dead code.
 
-P0 · Rust simulation, Opus · Same branch and owner as P-01b, as a second commit.
-Also owns `src/lab/strategy.rs` for one setting and a new `tests/late_trades.rs`.
+P0 · Rust simulation, Opus · Branch `claude/p01b-pm-sequence`, after [P-01b](P-01b-pm-sequence.md).
 
 **Existing solutions:** outcometick/polymarket-backtest (MIT) makes a new order ignore trades for its
-first 800 ms. NautilusTrader has the same defect open (#6000). BORROW the waiting-time idea.
+first 800 ms. NautilusTrader has the same defect open (#6000).
 
-## Problem
+## The concern
 
-A trade message can arrive after the book change it caused. If our bid goes live between them, it joins
+If a trade message arrives after the book change it caused, a bid going live between them joins
 the already smaller queue, and the late message then counts the trade a second time.
 
 Example: ten shares rest at 40 cents. Six sell and the book shows four. Our bid for five goes live.
-The trade message for six arrives. We should fill nothing. `front` fills five and `back` fills two.
+The trade message for six arrives. We should fill nothing. A temporary test confirmed that `front` fills five
+and `back` fills two. This still happens if messages come in that order.
 
-The two messages have no shared identifier. Trade messages carry no `seq`, and hashes are blank in
-the retained recording. Its trade messages carry the venue's `timestamp` in milliseconds.
+## Result
 
-## Contract
+**Method.** Retained 15-minute recording, outdated updates skipped as in P-01b. For each trade
+message, find the next decrease at the same token, side and price. Group the trades that share a
+decrease and compare their total size with it. For chance, move the trades by 20 to 60 seconds
+either way (eight shifts) and match again.
 
-- Add `late_trade_ms`. While a bid has been live for less than this, a trade message neither fills it nor
-  moves it up the queue. A trade exactly at the limit counts.
-- Offers in the book that cross our bid still fill it. Only trade messages are affected.
-- A trade skipped by one bid is still available to older bids, exactly as if the new bid were absent.
-- **Choose the default from data, not taste.** Measure the delay between a book decrease and its trade
-  message in the retained recording. Match strictly (same price, same size, no other candidate),
-  and show how many matches chance alone would give. Report the distribution. If the data
-  cannot separate the two, use 800 and say so.
-- Count skipped trades that would have changed a bid as `late_trades_skipped`, in audit JSON and the
-  text row before `maker_queue=`. Show the setting in the configuration output.
-- State the bias in the module docs: some real fills are missed, so results lean pessimistic. `0` turns the rule off
-  and must reproduce the old results exactly.
+| Measure | Result |
+| --- | --- |
+| Trades whose group adds up to the decrease after it | 5,983 of 5,983, in 3,922 groups (within 0.0001 share, from rounding) |
+| Same venue timestamp on the trade and that decrease | 5,983 of 5,983 |
+| Delay from trade to decrease | median 0.02 ms, 90th percentile 0.8 ms, 99th 3.3 ms, longest 6.9 ms |
+| Trades with a decrease of exactly their size within 5 ms after | 3,083. By chance: 1 to 6 |
+| Trades that came after their own decrease | **0** |
 
-## Acceptance checks
+**Why it first looked different.** 2,031 trades also have an equal-size decrease in the 5 seconds
+before them, against 231 to 603 by chance. That is more than coincidence, but it is not a late trade:
+each of these trades has its own decrease right after it. The earlier one belongs to other activity
+at that price, probably orders of common sizes being moved.
 
-| ID | Case | Evidence |
-| --- | --- | --- |
-| 1 | The example above, `front` and `back` | No fill. Fails on the old code |
-| 2 | Trade 1 ns before, at and 1 ns after the limit | Skipped, counted, counted |
-| 3 | An older and a newer bid, one trade | The older bid's fill does not depend on the newer bid |
-| 4 | A crossing offer inside the waiting time | Fills as before |
-| 5 | Down buyer hitting our Up bid | Same rule |
-| 6 | `late_trade_ms` 0, all existing tests and the retained recording | Identical to P-01b's results |
-| 7 | Retained recording with maker strategies | Fills and profit for 0, the default and double the default, for both queues |
+**Cost of the 800 ms rule.** The maker replaces its bids every 1,000 ms by default, so it would
+ignore trades for most of each bid's life, to prevent something that did not occur.
+
+**Limit.** One 15-minute session, recorded from one place. It does not prove the venue always
+sends the trade first.
+
+**Reopen this** if a recording has a trade message whose own decrease came before it. Repeat the
+measurement on new recordings before relying on maker results from them.

@@ -726,6 +726,11 @@ impl Sim {
     ///   - a taker SELLING Up at P or below (we're 1c above the old best
     ///     bid, so we'd have been first in line), or
     ///   - a taker BUYING Down at 1 - P or above.
+    ///
+    /// This relies on a trade message coming before the book change it caused.
+    /// If the change came first, a bid going live in between would join the
+    /// shorter queue and then count the same trade again. In the one recording
+    /// checked, the trade always came first (docs/tickets/P-05e-late-trades.md).
     fn on_trade(&mut self, m: &Value) {
         let Some(&(window, traded)) = m["asset_id"].as_str().and_then(|a| self.tokens.get(a)) else { return };
         if !self.windows[&window].ready() { return; }
