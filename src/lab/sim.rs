@@ -40,6 +40,9 @@
 //! Money: a market is paid out when its first official result is processed.
 //! Every unfilled order counts toward `max_shares` and reserves cash, so
 //! orders still on the way cannot overshoot a limit or spend the same dollar.
+//!
+//! Orders: what happened to each can be recorded (trace.rs). Off by default, and
+//! nothing here reads it back.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -53,6 +56,7 @@ use crate::lab::model;
 use crate::lab::paper::Paper;
 use crate::lab::pmbook::{self, to_cents, to_ticks, Applied, PmBook, Ticks};
 use crate::lab::strategy::{self, Intent, Outcome, Quote, Strategy, View};
+use crate::lab::trace::{Cause, EndReason, OrderEvent, OrderEventKind as Did, OrderId, RejectReason, Trace, TrimReason};
 use crate::lab::vol::Vol;
 use crate::Error;
 
@@ -166,6 +170,23 @@ struct Pending {
     intent: Intent,
 }
 
+impl Pending {
+    fn id(&self) -> OrderId {
+        order_id(self.seq, self.window, &self.intent)
+    }
+
+    fn ended(&self, trace: &mut Trace, ts: u64, reason: EndReason) {
+        trace.add(ts, self.id(), Did::Ended { reason, left: to_cents(self.intent.shares) });
+    }
+}
+
+fn order_id(order: u64, window: u64, i: &Intent) -> OrderId {
+    // A taker's limit need not be a whole tick. The highest tick within it,
+    // with the tolerance of `Paper::buy`, accepts the same prices.
+    let price_ticks = if i.maker { to_ticks(i.limit) } else { ((i.limit + 1e-9) * 1000.0).floor() as Ticks };
+    OrderId { order, window, outcome: i.outcome, maker: i.maker, price_ticks }
+}
+
 /// A maker order resting in the (simulated) book.
 ///
 /// It reaches the exchange `latency_ms` after the decision, and a cancel
@@ -190,6 +211,20 @@ struct Resting {
     /// Set on arrival, once it has passed the post-only check. Until then it
     /// is still on the way and nothing can fill it.
     live: bool,
+}
+
+impl Resting {
+    fn id(&self) -> OrderId {
+        OrderId { order: self.seq, window: self.window, outcome: self.outcome, maker: true,
+                  price_ticks: to_ticks(self.price) }
+    }
+
+    /// A fully filled bid has already ended (see `fill_resting`).
+    fn ended(&self, trace: &mut Trace, ts: u64, reason: EndReason) {
+        if self.remaining > 0 {
+            trace.add(ts, self.id(), Did::Ended { reason, left: self.remaining });
+        }
+    }
 }
 
 /// Something of ours reaching the exchange. The number is an index into
@@ -299,6 +334,8 @@ pub struct Sim {
     /// Shares strategies asked for beyond `max_shares`, and did not get.
     trimmed_shares: f64,
     next_eval: u64,
+    /// What happened to every order, if asked for. Written, never read.
+    trace: Trace,
     /// (order number, shares) of every resting-order fill.
     #[cfg(test)]
     maker_log: Vec<(u64, f64)>,
@@ -350,6 +387,7 @@ impl Sim {
             late_orders: 0,
             trimmed_shares: 0.0,
             next_eval: 0,
+            trace: Trace::default(),
             export: None,
             #[cfg(test)]
             maker_log: Vec::new(),
@@ -361,6 +399,12 @@ impl Sim {
         writeln!(out, "{EXPORT_HEADER}")?;
         self.export = Some(out);
         Ok(())
+    }
+
+    /// Keep a record of every order (trace.rs). Call before the first event.
+    #[allow(dead_code)] // P-13a will use it
+    pub fn record_orders(&mut self) {
+        self.trace.start();
     }
 
     /// Parse and apply one event. Commands use `MergedReader::replay`, which
@@ -448,24 +492,36 @@ impl Sim {
     fn arrive(&mut self, due: u64, arrival: Arrival) {
         match arrival {
             Arrival::Cancel(i) => {
-                self.resting.remove(i);
+                self.resting.remove(i).ended(&mut self.trace, due, EndReason::Cancelled);
             }
             Arrival::Take(i) => {
                 let p = self.pending.remove(i);
-                let Some(w) = self.windows.get_mut(&p.window).filter(|w| w.ready()) else { return };
+                let Some(w) = self.windows.get_mut(&p.window).filter(|w| w.ready()) else {
+                    p.ended(&mut self.trace, due, EndReason::DataGap);
+                    return;
+                };
+                let mut left = to_cents(p.intent.shares);
+                let mut reason = EndReason::Cancelled;
                 let i = &p.intent;
                 if let Some(f) = self.paper.buy(due, p.window, i.outcome, w.book_mut(i.outcome), i.shares, i.limit) {
                     if self.cfg.verbose {
                         println!("{due} FILL   {:?} {} @ {:.3} fee {:.3}", f.outcome, f.shares, f.avg_price, f.fee);
                     }
+                    let hundredths = to_cents(f.shares);
+                    left -= hundredths;
+                    if left == 0 { reason = EndReason::Filled; }
+                    self.trace.add(due, p.id(), Did::Fill { hundredths, price: f.avg_price, fee: f.fee, cause: Cause::Offer });
                 }
+                self.trace.add(due, p.id(), Did::Ended { reason, left });
             }
             // Post-only: an offer it could buy at once rejects it.
             Arrival::Post(i) => {
                 let r = &self.resting[i];
                 let (window, outcome, limit) = (r.window, r.outcome, to_ticks(r.price));
                 let back = self.cfg.maker_queue == "back";
-                let ahead = self.windows.get_mut(&window).filter(|w| w.ready()).and_then(|w| {
+                let market = self.windows.get_mut(&window).filter(|w| w.ready());
+                let no_book = market.is_none();
+                let ahead = market.and_then(|w| {
                     let book = w.book_mut(outcome);
                     book.available_asks().next().is_none_or(|(t, _)| t > limit)
                         .then(|| if back { queue_ahead(book, limit) } else { 0 })
@@ -473,8 +529,15 @@ impl Sim {
                 if let Some(ahead) = ahead {
                     self.resting[i].ahead = ahead;
                     self.resting[i].live = true;
+                    self.trace.add(due, self.resting[i].id(), Did::Live { ahead });
                 } else {
-                    self.resting.remove(i);
+                    let r = self.resting.remove(i);
+                    if no_book {
+                        r.ended(&mut self.trace, due, EndReason::DataGap);
+                    } else {
+                        self.trace.add(due, r.id(), Did::Rejected { reason: RejectReason::WouldTrade });
+                        r.ended(&mut self.trace, due, EndReason::Rejected);
+                    }
                 }
             }
         }
@@ -491,22 +554,38 @@ impl Sim {
         let closed_by = fresh_until.map_or(t, |u| u.min(t));
         let windows = &self.windows;
         let open = |start: &u64| windows.get(start).is_none_or(|w| closed_by < w.end * NS);
-        self.resting.retain(|r| open(&r.window));
+        let closed_at = |start: &u64| windows[start].end * NS;
+        let trace = &mut self.trace;
+        self.resting.retain(|r| {
+            let keep = open(&r.window);
+            if !keep {
+                let reason = if r.live { EndReason::MarketClosed } else { EndReason::Late };
+                r.ended(trace, closed_at(&r.window), reason);
+            }
+            keep
+        });
         // A taker still in flight when its market closes can never fill.
         let before = self.pending.len();
-        self.pending.retain(|p| open(&p.window));
+        self.pending.retain(|p| {
+            let keep = open(&p.window);
+            if !keep { p.ended(trace, closed_at(&p.window), EndReason::Late); }
+            keep
+        });
         self.late_orders += (before - self.pending.len()) as u64;
         if stale {
-            self.discard_orders();
+            self.discard_orders(fresh_until.map_or(t, |u| u + 1));
         }
     }
 
-    fn discard_orders(&mut self) {
-        for _ in self.pending.drain(..) {
+    /// Drop every order at time `ts`, for want of data.
+    fn discard_orders(&mut self, ts: u64) {
+        for p in self.pending.drain(..) {
             self.exclusions.drop_taker();
+            p.ended(&mut self.trace, ts, EndReason::DataGap);
         }
         for r in self.resting.drain(..) {
             self.exclusions.drop_maker(&r);
+            r.ended(&mut self.trace, ts, EndReason::DataGap);
         }
     }
 
@@ -531,15 +610,21 @@ impl Sim {
         self.advance(t.saturating_sub(1));
         let windows = &self.windows;
         let open = |start: &u64| windows.get(start).is_none_or(|w| t < w.end * NS);
-        let drops = &mut self.exclusions;
+        let (drops, trace) = (&mut self.exclusions, &mut self.trace);
         self.pending.retain(|p| {
             let keep = p.due > t && open(&p.window);
-            if !keep { drops.drop_taker(); }
+            if !keep {
+                drops.drop_taker();
+                p.ended(trace, t, EndReason::DataGap);
+            }
             keep
         });
         self.resting.retain(|r| {
             let keep = (r.live || r.live_from > t) && r.dead_from > t && open(&r.window);
-            if !keep { drops.drop_maker(r); }
+            if !keep {
+                drops.drop_maker(r);
+                r.ended(trace, t, EndReason::DataGap);
+            }
             keep
         });
     }
@@ -551,7 +636,7 @@ impl Sim {
                 w.up.reset();
                 w.down.reset();
             }
-            self.discard_orders();
+            self.discard_orders(self.now);
         }
         if conn == 0 || conn == COINBASE_CONN {
             self.coinbase_mid = None;
@@ -579,20 +664,26 @@ impl Sim {
         }
         book.reset();
         self.exclusions.crossed_books += 1;
-        self.drop_window(window);
+        self.drop_window(window, EndReason::CrossedBook);
     }
 
     /// Drop every order of a market because one of its books is not trusted.
-    fn drop_window(&mut self, window: u64) {
-        let drops = &mut self.exclusions;
+    fn drop_window(&mut self, window: u64, reason: EndReason) {
+        let (drops, trace, now) = (&mut self.exclusions, &mut self.trace, self.now);
         self.pending.retain(|p| {
             let keep = p.window != window;
-            if !keep { drops.drop_taker(); }
+            if !keep {
+                drops.drop_taker();
+                p.ended(trace, now, reason);
+            }
             keep
         });
         self.resting.retain(|r| {
             let keep = r.window != window;
-            if !keep { drops.drop_maker(r); }
+            if !keep {
+                drops.drop_maker(r);
+                r.ended(trace, now, reason);
+            }
             keep
         });
     }
@@ -698,7 +789,7 @@ impl Sim {
                             Applied::Gap => {
                                 self.exclusions.sequence_gaps += 1;
                                 let (window, _) = self.tokens[token.expect("has a book")];
-                                self.drop_window(window);
+                                self.drop_window(window, EndReason::DataGap);
                             }
                         }
                     }
@@ -754,6 +845,9 @@ impl Sim {
                 let used = size.min(r.ahead);
                 r.ahead -= used;
                 size -= used;
+                if used > 0 {
+                    self.trace.add(self.now, r.id(), Did::Queue { ahead: r.ahead, cause: Cause::Trade });
+                }
                 let n = size.min(r.remaining);
                 size -= n;
                 fills.push((i, n));
@@ -761,7 +855,7 @@ impl Sim {
         }
         // A printed trade, not an offer in the book: no ask depth is used.
         for (i, n) in fills {
-            self.fill_resting(i, n);
+            self.fill_resting(i, n, Cause::Trade);
         }
     }
 
@@ -790,13 +884,14 @@ impl Sim {
             r.counted += used;
             let (counted, before) = (r.counted, r.remaining);
             if used > 0 {
+                self.trace.add(self.now, r.id(), Did::Queue { ahead: r.ahead, cause: Cause::Offer });
                 self.count_for_others(i, used);
             }
             let want = (new - used).min(before);
             if want == 0 {
                 continue;
             }
-            let filled = self.fill_resting(i, want);
+            let filled = self.fill_resting(i, want, Cause::Offer);
             let book = self.windows.get_mut(&window).expect("exists").book_mut(outcome);
             take_offered(book, limit, counted, filled);
         }
@@ -818,7 +913,7 @@ impl Sim {
     /// `n` hundredths of a share of resting order `i` traded. Returns how
     /// many were paid for. Short of cash ends the order, which releases what
     /// it reserved.
-    fn fill_resting(&mut self, i: usize, n: i64) -> i64 {
+    fn fill_resting(&mut self, i: usize, n: i64, cause: Cause) -> i64 {
         let r = &self.resting[i];
         let (window, outcome, price) = (r.window, r.outcome, r.price);
         #[cfg(test)]
@@ -826,7 +921,15 @@ impl Sim {
         let fill = self.paper.fill_maker(self.now, window, outcome, price, n, self.fees.maker);
         let filled = fill.as_ref().map_or(0, |f| to_cents(f.shares));
         let r = &mut self.resting[i];
-        r.remaining = if filled < n { 0 } else { r.remaining - filled };
+        let left = r.remaining - filled;
+        r.remaining = if filled < n { 0 } else { left };
+        if let Some(f) = &fill {
+            self.trace.add(self.now, r.id(), Did::Fill { hundredths: filled, price: f.avg_price, fee: f.fee, cause });
+        }
+        if r.remaining == 0 {
+            let reason = if left > 0 { EndReason::OutOfCash } else { EndReason::Filled };
+            self.trace.add(self.now, r.id(), Did::Ended { reason, left });
+        }
         let Some(f) = fill else { return 0 };
         #[cfg(test)]
         self.maker_log.push((seq, f.shares));
@@ -944,10 +1047,18 @@ impl Sim {
         // A decision replaces all of our resting orders in this window: the
         // old ones are canceled, which takes effect after the latency.
         for r in self.resting.iter_mut().filter(|r| r.window == start) {
+            if r.dead_from == u64::MAX {
+                self.trace.add(self.now, r.id(), Did::CancelSent { due_ns: due });
+            }
             r.dead_from = r.dead_from.min(due);
         }
         // With no latency the cancel has already arrived.
-        self.resting.retain(|r| r.dead_from > self.now);
+        let (trace, now) = (&mut self.trace, self.now);
+        self.resting.retain(|r| {
+            let keep = r.dead_from > now;
+            if !keep { r.ended(trace, now, EndReason::Cancelled); }
+            keep
+        });
         for intent in self.strat.decide(&view) {
             if self.cfg.verbose {
                 println!(
@@ -956,13 +1067,25 @@ impl Sim {
                     seconds_left, spot - open
                 );
             }
-            let Some(shares) = self.allowed(start, &intent) else { continue };
+            // Refused orders use up a number too, so the record can name them.
             self.next_seq += 1;
             let seq = self.next_seq;
+            let id = order_id(seq, start, &intent);
+            self.trace.add(self.now, id, Did::Decided { hundredths: to_cents(intent.shares).max(0), p_up });
+            // Resting orders are whole hundredths; dust is not ordered.
+            let allowed = self.allowed(id, &intent)
+                .and_then(|s| if intent.maker && to_cents(s) == 0 { Err((RejectReason::TooSmall, s)) } else { Ok(s) });
+            let shares = match allowed {
+                Ok(shares) => shares,
+                Err((reason, unsent)) => {
+                    let left = to_cents(unsent).max(0);
+                    self.trace.add(self.now, id, Did::Rejected { reason });
+                    self.trace.add(self.now, id, Did::Ended { reason: EndReason::Rejected, left });
+                    continue;
+                }
+            };
             if intent.maker {
-                // Resting orders are whole hundredths; dust is not ordered.
                 let remaining = to_cents(shares);
-                if remaining == 0 { continue; }
                 self.resting.push(Resting {
                     live_from: due,
                     dead_from: u64::MAX,
@@ -1014,31 +1137,56 @@ impl Sim {
     }
 
     /// How many of the shares a strategy asked for may be ordered: within
-    /// `max_shares` (the excess is counted) and within unreserved cash.
-    fn allowed(&mut self, window: u64, i: &Intent) -> Option<f64> {
+    /// `max_shares` (the excess is counted) and within unreserved cash. If none,
+    /// why, and the shares it was still for when refused.
+    fn allowed(&mut self, id: OrderId, i: &Intent) -> Result<f64, (RejectReason, f64)> {
         let valid_limit = i.limit.is_finite() && (!i.maker || (0.0..=1.0).contains(&i.limit));
         if !valid_limit || !i.shares.is_finite() || i.shares <= 0.0 {
-            return None;
+            return Err((RejectReason::Invalid, i.shares));
         }
         let mut shares = i.shares;
-        let room = self.cfg.max_shares - self.paper.held(window, i.outcome) - self.coming(window, i.outcome);
+        let room = self.cfg.max_shares - self.paper.held(id.window, i.outcome) - self.coming(id.window, i.outcome);
         if shares > room + 1e-9 {
             shares = whole_cents(room);
             self.trimmed_shares += i.shares - shares;
+            if shares <= 0.0 { return Err((RejectReason::ShareLimit, i.shares)); }
+            self.trimmed(id, i.shares, shares, TrimReason::ShareLimit);
         }
         let cost = self.worst_cost(i.limit, i.maker);
         // The margin covers float rounding, so a fill can't overdraw.
         let free = (self.paper.cash - self.reserved() - 1e-9).max(0.0);
         if shares * cost > free {
+            let before = shares;
             shares = whole_cents(free / cost);
+            if shares <= 0.0 { return Err((RejectReason::Cash, before)); }
+            self.trimmed(id, before, shares, TrimReason::Cash);
         }
-        (shares > 0.0).then_some(shares)
+        Ok(shares)
+    }
+
+    /// Record a cut, unless it only removed a fraction of a hundredth.
+    fn trimmed(&mut self, id: OrderId, from: f64, to: f64, reason: TrimReason) {
+        let hundredths = to_cents(to);
+        if hundredths < to_cents(from) {
+            self.trace.add(self.now, id, Did::Trimmed { hundredths, reason });
+        }
     }
 
     /// End of data: settle what is still open and score the forecasts.
-    pub fn finish(mut self) -> Result<Report, Error> {
+    pub fn finish(self) -> Result<Report, Error> {
+        Ok(self.finish_with_orders()?.0)
+    }
+
+    /// `finish`, and the record of every order: empty without `record_orders`.
+    pub fn finish_with_orders(mut self) -> Result<(Report, Vec<OrderEvent>), Error> {
         // Only orders with no latency can still be due by the last event.
         self.advance(self.now);
+        for p in &self.pending {
+            p.ended(&mut self.trace, self.now, EndReason::EndOfData);
+        }
+        for r in &self.resting {
+            r.ended(&mut self.trace, self.now, EndReason::EndOfData);
+        }
         if self.exclusions.order_drops.overflowed {
             return Err("dropped live bid shares overflow".into());
         }
@@ -1128,7 +1276,7 @@ impl Sim {
         r.fills = self.paper.fills.len() as u32;
         r.fees = self.paper.fees;
         r.end_cash = self.paper.cash;
-        Ok(r)
+        Ok((r, self.trace.events()))
     }
 }
 
@@ -1796,6 +1944,7 @@ mod tests {
     fn scripted(batches: Vec<Vec<Intent>>, budget: f64) -> Sim {
         let cfg = Config { model: "point".into(), budget, max_shares: 10.0, ..Config::default() };
         let mut sim = Sim::new(cfg).unwrap();
+        sim.record_orders();
         sim.strat = Box::new(Scripted(std::rc::Rc::new(std::cell::RefCell::new(batches.into()))));
         sim.update(&ev(999.0, 21, Kind::Other("market".into(), json!({
             "start":1000,"end":1300,"up_token":"U","down_token":"D"})))).unwrap();
@@ -2574,6 +2723,7 @@ mod tests {
     fn queued(queue: &str, bids: &[(&str, &str)], batches: Vec<Vec<Intent>>) -> Sim {
         let cfg = Config { model: "point".into(), max_shares: 1000.0, maker_queue: queue.into(), ..Config::default() };
         let mut sim = Sim::new(cfg).unwrap();
+        sim.record_orders();
         sim.strat = Box::new(Scripted(std::rc::Rc::new(std::cell::RefCell::new(batches.into()))));
         sim.update(&market(1000, "U", "D")).unwrap();
         let asks = [("0.60", "100")];
@@ -3011,5 +3161,380 @@ mod tests {
         }
         assert!(by_cross > 100 && by_trade > 100 && behind > 1000 && partial > 100,
                 "{by_cross} {by_trade} {behind} {partial}");
+    }
+
+    // P-13t: the record of every order (trace.rs).
+
+    const MS: u64 = 1_000_000;
+
+    /// An event at a whole millisecond.
+    fn at(ms: u64, e: Event) -> Event {
+        Event { ts: ms * MS, ..e }
+    }
+
+    fn tick(ms: u64) -> Event {
+        at(ms, ticker(0.0, 70_000.0))
+    }
+
+    /// Stop asking the strategy, so nothing is canceled, and keep spot fresh.
+    fn left_alone(mut sim: Sim) -> Sim {
+        sim.next_eval = u64::MAX;
+        sim.cfg.max_spot_age_ms = 1_000_000;
+        sim
+    }
+
+    /// (order, nanoseconds, what happened) up to the end of the data. Money is
+    /// rounded to 1e-9, and P(Up) must be the 0.5 of an unmoved price.
+    fn history(sim: Sim) -> Vec<(u64, u64, Did)> {
+        let nano = |x: f64| (x * 1e9).round() / 1e9;
+        sim.finish_with_orders().unwrap().1.into_iter().map(|e| {
+            let kind = match e.kind {
+                Did::Decided { hundredths, p_up } => {
+                    close(p_up, 0.5);
+                    Did::Decided { hundredths, p_up: 0.5 }
+                }
+                Did::Fill { hundredths, price, fee, cause } =>
+                    Did::Fill { hundredths, price: nano(price), fee: nano(fee), cause },
+                kind => kind,
+            };
+            (e.order, e.ts_ns, kind)
+        }).collect()
+    }
+
+    fn decided(order: u64, hundredths: i64) -> (u64, u64, Did) {
+        (order, 1_000_000 * MS, Did::Decided { hundredths, p_up: 0.5 })
+    }
+
+    fn ended(order: u64, ns: u64, reason: EndReason, left: i64) -> (u64, u64, Did) {
+        (order, ns, Did::Ended { reason, left })
+    }
+
+    /// Check 1. Up is offered at 40c, 4 shares. Decided at 1000.0 s, arriving
+    /// at 1000.1 s.
+    #[test]
+    fn every_ending_has_its_reason_and_its_own_time() {
+        const DECIDED: u64 = 1_000_000 * MS;
+        const DUE: u64 = 1_000_100 * MS;
+        let live = (1, DUE, Did::Live { ahead: 0 });
+        let four = |cause| Did::Fill { hundredths: 400, price: 0.40, fee: 0.048, cause };
+        let resting = || scripted(vec![vec![up(10.0, 0.30, true)]], 1000.0);
+
+        // Filled: a taker for just what is offered. The fee is 5% * 4 * 0.4 * 0.6.
+        let mut sim = scripted(vec![vec![up(4.0, 0.5, false)]], 1000.0);
+        sim.update(&tick(1_000_200)).unwrap();
+        assert_eq!(history(sim), [decided(1, 400), (1, DUE, four(Cause::Offer)), ended(1, DUE, EndReason::Filled, 0)]);
+
+        // Cancelled: a taker gets 4 of 10, or nothing if its limit is under 40c.
+        for (limit, expected) in [
+            (0.5, vec![(1, DUE, four(Cause::Offer)), ended(1, DUE, EndReason::Cancelled, 600)]),
+            (0.3995, vec![ended(1, DUE, EndReason::Cancelled, 1000)]),
+        ] {
+            let mut sim = scripted(vec![vec![up(10.0, limit, false)]], 1000.0);
+            sim.update(&tick(1_000_200)).unwrap();
+            assert_eq!(history(sim), [vec![decided(1, 1000)], expected].concat());
+        }
+
+        // Cancelled: a bid, replaced by nothing at 1001.0 s.
+        let mut sim = resting();
+        for ms in [1_001_000, 1_002_000] {
+            sim.update(&tick(ms)).unwrap();
+        }
+        assert_eq!(history(sim), [decided(1, 1000), live, (1, 1_001_000 * MS, Did::CancelSent { due_ns: 1_001_100 * MS }),
+                                  ended(1, 1_001_100 * MS, EndReason::Cancelled, 1000)]);
+
+        // Rejected: post-only at the offer.
+        let mut sim = scripted(vec![vec![up(10.0, 0.40, true)]], 1000.0);
+        sim.update(&tick(1_000_200)).unwrap();
+        assert_eq!(history(sim), [decided(1, 1000), (1, DUE, Did::Rejected { reason: RejectReason::WouldTrade }),
+                                  ended(1, DUE, EndReason::Rejected, 1000)]);
+
+        // Market closed at 1300 s, though the next event is a second later.
+        let mut sim = left_alone(resting());
+        sim.update(&tick(1_301_000)).unwrap();
+        assert_eq!(history(sim), [decided(1, 1000), live, ended(1, 1_300_000 * MS, EndReason::MarketClosed, 1000)]);
+
+        // Late: a bid and a taker that would need ten minutes to arrive.
+        let mut sim = scripted(vec![], 1000.0);
+        (sim.cfg.latency_ms, sim.cfg.max_spot_age_ms) = (600_000, 1_000_000);
+        sim.strat = Box::new(Scripted(std::rc::Rc::new(std::cell::RefCell::new(
+            vec![vec![up(4.0, 0.30, true), up(5.0, 0.5, false)]].into()))));
+        sim.update(&tick(1_001_000)).unwrap();
+        sim.update(&tick(1_301_000)).unwrap();
+        assert_eq!(history(sim)[2..], [ended(1, 1_300_000 * MS, EndReason::Late, 400),
+                                       ended(2, 1_300_000 * MS, EndReason::Late, 500)]);
+
+        // Data gap: a lost connection; a skipped update number; and spot, last
+        // seen at 1000.0 s, one nanosecond past its five seconds.
+        let numbered = |seq: u64| {
+            let mut c = change("D", "BUY", "0.50", "1");
+            (c["price_changes"][0]["epoch"], c["price_changes"][0]["seq"]) = (json!("e"), json!(seq));
+            at(1_000_500 + seq, poly(0.0, c))
+        };
+        for (events, end) in [
+            (vec![at(1_000_500, ev(0.0, POLY_WS_CONN, Kind::WsClose))], 1_000_500 * MS),
+            (vec![numbered(10), numbered(12)], 1_000_512 * MS),
+            (vec![at(1_010_000, ev(0.0, 21, Kind::Timer))], 1_005_000 * MS + 1),
+        ] {
+            let mut sim = resting();
+            sim.next_eval = u64::MAX;
+            for e in events {
+                sim.update(&e).unwrap();
+            }
+            assert_eq!(history(sim), [decided(1, 1000), live, ended(1, end, EndReason::DataGap, 1000)]);
+        }
+
+        // Crossed book, on the other outcome.
+        let mut sim = resting();
+        sim.update(&at(1_000_500, poly(0.0, snapshot("D", "0.70", "0.62")))).unwrap();
+        assert_eq!(history(sim), [decided(1, 1000), live, ended(1, 1_000_500 * MS, EndReason::CrossedBook, 1000)]);
+
+        // A bid and a taker due at the instant of a loss recorded behind
+        // another event of that instant.
+        let mut sim = scripted(vec![vec![up(4.0, 0.30, true), up(5.0, 0.5, false)]], 1000.0);
+        sim.boundary_ahead(DUE, POLY_WS_CONN);
+        sim.update(&at(1_000_100, ev(0.0, 21, Kind::Timer))).unwrap();
+        sim.update(&at(1_000_100, ev(0.0, POLY_WS_CONN, Kind::WsClose))).unwrap();
+        assert_eq!(history(sim)[2..], [ended(2, DUE, EndReason::DataGap, 500), ended(1, DUE, EndReason::DataGap, 400)]);
+
+        // Filled, then the book crosses in the same message: it ended once.
+        let mut sim = resting();
+        let both = json!([sale("U", "SELL", "0.30", "10"), snapshot("D", "0.70", "0.62")]);
+        sim.update(&at(1_000_500, poly(0.0, both))).unwrap();
+        let bought = Did::Fill { hundredths: 1000, price: 0.30, fee: 0.0, cause: Cause::Trade };
+        assert_eq!(history(sim), [decided(1, 1000), live, (1, 1_000_500 * MS, bought),
+                                  ended(1, 1_000_500 * MS, EndReason::Filled, 0)]);
+
+        // End of data: before the bid arrives, and after.
+        assert_eq!(history(resting()), [decided(1, 1000), ended(1, DECIDED, EndReason::EndOfData, 1000)]);
+        let mut sim = resting();
+        sim.update(&tick(1_000_900)).unwrap();
+        assert_eq!(history(sim), [decided(1, 1000), live, ended(1, 1_000_900 * MS, EndReason::EndOfData, 1000)]);
+
+        // Out of cash: $1 pays for 2.5 of the 5 shares sold at 40c.
+        let mut sim = left_alone(queued("front", &[], vec![vec![bid(10.0, 0.40)]]));
+        sim.update(&tick(1_000_200)).unwrap();
+        sim.paper.cash = 1.0;
+        sim.update(&at(1_000_300, poly(0.0, sale("U", "SELL", "0.40", "5")))).unwrap();
+        let bought = Did::Fill { hundredths: 250, price: 0.40, fee: 0.0, cause: Cause::Trade };
+        assert_eq!(history(sim), [decided(1, 1000), live, (1, 1_000_300 * MS, bought),
+                                  ended(1, 1_000_300 * MS, EndReason::OutOfCash, 750)]);
+    }
+
+    /// Orders that never leave, or leave smaller than asked.
+    #[test]
+    fn refused_and_trimmed_orders_are_recorded() {
+        let now = 1_000_000 * MS;
+        let trimmed = |order, hundredths, reason| (order, now, Did::Trimmed { hundredths, reason });
+        let refused = |order, wanted, reason| {
+            [decided(order, wanted), (order, now, Did::Rejected { reason }), ended(order, now, EndReason::Rejected, wanted)]
+        };
+        // max_shares is 10.
+        let sim = scripted(vec![vec![up(1000.0, 0.5, false), up(7.0, 0.3, true)]], 1000.0);
+        assert_eq!(history(sim)[..5], [vec![decided(1, 100_000), trimmed(1, 1000, TrimReason::ShareLimit)],
+                                       refused(2, 700, RejectReason::ShareLimit).to_vec()].concat());
+        // $5 buys 9.75 at a worst cost of 0.5125 each. That leaves $0.003.
+        let sim = scripted(vec![vec![up(9.9, 0.5, false), up(0.1, 0.5, false)]], 5.0);
+        assert_eq!(history(sim)[..5], [vec![decided(1, 990), trimmed(1, 975, TrimReason::Cash)],
+                                       refused(2, 10, RejectReason::Cash).to_vec()].concat());
+        let sim = scripted(vec![vec![up(5.0, 1.5, true), up(0.005, 0.3, true)]], 1000.0);
+        assert_eq!(history(sim), [refused(1, 500, RejectReason::Invalid), refused(2, 0, RejectReason::TooSmall)].concat());
+    }
+
+    /// The parts that name an order, and a taker's limit between two ticks.
+    #[test]
+    fn events_name_their_order() {
+        let down = Intent { outcome: Outcome::Down, ..up(2.0, 0.4538, false) };
+        let events = scripted(vec![vec![up(1.0, 0.3, true), down]], 1000.0).finish_with_orders().unwrap().1;
+        let names: Vec<_> = events.iter().map(|e| (e.order, e.window, e.outcome, e.maker, e.price_ticks)).collect();
+        let (a, b) = ((1, 1000, Outcome::Up, true, 300), (2, 1000, Outcome::Down, false, 453));
+        assert_eq!(names, [a, b, b, a]); // both decided, then takers and bids end with the data
+    }
+
+    /// Check 2: 3 of 10 from a trade, 4 from an offer, then the rest.
+    #[test]
+    fn partial_fills_name_their_cause_and_add_up() {
+        let mut sim = left_alone(queued("front", &[], vec![vec![bid(10.0, 0.40)]]));
+        for (ms, msg) in [(1_000_300, sale("U", "SELL", "0.40", "3")), (1_000_400, change("U", "SELL", "0.39", "4")),
+                          (1_000_500, sale("D", "BUY", "0.60", "9"))] {
+            sim.update(&at(ms, poly(0.0, msg))).unwrap();
+        }
+        let fill = |ms: u64, hundredths, cause| (1, ms * MS, Did::Fill { hundredths, price: 0.40, fee: 0.0, cause });
+        assert_eq!(history(sim), [
+            decided(1, 1000), (1, 1_000_100 * MS, Did::Live { ahead: 0 }),
+            fill(1_000_300, 300, Cause::Trade), fill(1_000_400, 400, Cause::Offer), fill(1_000_500, 300, Cause::Trade),
+            ended(1, 1_000_500 * MS, EndReason::Filled, 0),
+        ]);
+    }
+
+    /// Check 3: 50 bid at 40c when our 30 arrive at 42c, so 50 are ahead.
+    #[test]
+    fn a_queue_is_recorded_step_by_step() {
+        let mut sim = left_alone(queued("back", &[("0.40", "50")], vec![vec![bid(30.0, 0.42)]]));
+        for (ms, msg) in [
+            (1_000_300, change("U", "SELL", "0.41", "30")), // 50 - 30 = 20 ahead
+            (1_000_400, change("U", "SELL", "0.41", "30")), // the same 30: no step
+            (1_000_500, change("U", "BUY", "0.40", "5")),   // others cancel: no step
+            (1_000_600, sale("U", "SELL", "0.42", "5")),    // 20 - 5 = 15 ahead
+            (1_000_700, change("U", "SELL", "0.41", "70")), // 40 new: 15 to them, 25 to us
+            (1_000_800, sale("U", "SELL", "0.42", "50")),   // our last 5
+        ] {
+            sim.update(&at(ms, poly(0.0, msg))).unwrap();
+        }
+        let queue = |ms: u64, ahead, cause| (1, ms * MS, Did::Queue { ahead, cause });
+        let fill = |ms: u64, hundredths, cause| (1, ms * MS, Did::Fill { hundredths, price: 0.42, fee: 0.0, cause });
+        assert_eq!(history(sim), [
+            decided(1, 3000), (1, 1_000_100 * MS, Did::Live { ahead: 5000 }),
+            queue(1_000_300, 2000, Cause::Offer), queue(1_000_600, 1500, Cause::Trade), queue(1_000_700, 0, Cause::Offer),
+            fill(1_000_700, 2500, Cause::Offer), fill(1_000_800, 500, Cause::Trade),
+            ended(1, 1_000_800 * MS, EndReason::Filled, 0),
+        ]);
+    }
+
+    /// Everything a complete record must satisfy, against the ledger and the
+    /// report. Counts endings and refusals in `seen`.
+    fn check_record(events: &[OrderEvent], fills: &[crate::lab::paper::Fill], r: &Report, name: &str,
+                    seen: &mut BTreeMap<String, u64>) {
+        // The ledger's fills, in its order and to the last bit.
+        let recorded: Vec<_> = events.iter().filter_map(|e| match e.kind {
+            Did::Fill { hundredths, price, fee, .. } => Some((e.ts_ns, e.window, e.outcome, hundredths, price, fee)),
+            _ => None,
+        }).collect();
+        let ledger: Vec<_> = fills.iter().map(|f| (f.ts, f.window, f.outcome, to_cents(f.shares), f.avg_price, f.fee)).collect();
+        assert!(recorded == ledger, "{name}: {} recorded fills, {} in the ledger", recorded.len(), ledger.len());
+        assert_eq!(recorded.len(), r.fills as usize, "{name}");
+
+        let mut orders: BTreeMap<u64, Vec<&OrderEvent>> = BTreeMap::new();
+        for e in events {
+            orders.entry(e.order).or_default().push(e);
+        }
+        assert!(orders.keys().copied().eq(1..=orders.len() as u64), "{name}: numbers skipped");
+        let (mut dropped, mut late) = (0, 0);
+        for (order, es) in orders {
+            let at = format!("{name} order {order}: {es:?}");
+            let id = |e: &OrderEvent| (e.window, e.outcome, e.maker, e.price_ticks);
+            assert!(es.windows(2).all(|p| p[0].ts_ns <= p[1].ts_ns && id(p[0]) == id(p[1])), "{at}");
+            let Did::Decided { hundredths: mut size, .. } = es[0].kind else { panic!("{at}") };
+            let (mut filled, mut line, mut live, mut cancel, mut refused) = (0, 0, !es[0].maker, u64::MAX, false);
+            for (i, e) in es[1..].iter().enumerate() {
+                let last = i + 2 == es.len();
+                assert_eq!(last, matches!(e.kind, Did::Ended { .. }), "{at}");
+                match e.kind {
+                    Did::Decided { .. } => panic!("{at}"),
+                    Did::Trimmed { hundredths, .. } => {
+                        assert!(0 < hundredths && hundredths < size && filled == 0, "{at}");
+                        size = hundredths;
+                    }
+                    Did::Live { ahead } => (live, line) = (true, ahead),
+                    Did::Queue { ahead, .. } => {
+                        assert!(live && 0 <= ahead && ahead < line && e.ts_ns < cancel, "{at}");
+                        line = ahead;
+                    }
+                    Did::Fill { hundredths, .. } => {
+                        assert!(live && line == 0 && hundredths > 0 && e.ts_ns < cancel, "{at}");
+                        filled += hundredths;
+                    }
+                    Did::CancelSent { due_ns } => {
+                        assert!(e.maker && cancel == u64::MAX, "{at}");
+                        cancel = due_ns;
+                    }
+                    Did::Rejected { reason } => {
+                        refused = true;
+                        *seen.entry(format!("{reason:?}")).or_default() += 1;
+                    }
+                    Did::Ended { reason, left } => {
+                        assert_eq!(filled + left, size, "{at}");
+                        assert_eq!(refused, reason == EndReason::Rejected, "{at}");
+                        assert_eq!(left == 0 && filled > 0, reason == EndReason::Filled, "{at}");
+                        dropped += u64::from(matches!(reason, EndReason::DataGap | EndReason::CrossedBook));
+                        late += u64::from(!e.maker && matches!(reason, EndReason::Late | EndReason::EndOfData));
+                        *seen.entry(format!("{reason:?}")).or_default() += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!((dropped, late), (r.exclusions.dropped_orders, r.late_orders), "{name}");
+    }
+
+    /// A random session with every kind of trouble. Even seeds are short of
+    /// cash and shares.
+    fn troubled(seed: u64, queue: &str, record: bool) -> Sim {
+        let mut pair = Pair::new(seed, true);
+        let mut x = Rng(seed ^ 0x5678);
+        let mut sim = pair.build(queue);
+        if seed % 2 == 0 {
+            (sim.cfg.max_shares, sim.paper.cash, sim.fees.maker) = (25.0, 40.0, 0.02);
+        }
+        // Asked less often, bids rest for longer.
+        if seed % 4 > 1 { sim.cfg.eval_ms = 4000; }
+        if record { sim.record_orders(); }
+        sim.strat = Box::new(Random(Rng(seed ^ 0xabcd)));
+        for _ in 0..1500 {
+            // Now and then quiet for longer than a spot price lasts.
+            if x.below(200) == 0 { pair.ms += 6000; }
+            // Markets are long; skip to the last seconds of some.
+            if x.below(200) == 0 { pair.ms = pair.ms.max(pair.ms / 300_000 * 300_000 + 297_000); }
+            let e = pair.next();
+            if is_boundary(&e) && x.below(2) == 0 {
+                // The connection was lost behind another event of its instant.
+                sim.boundary_ahead(e.ts, e.conn);
+                sim.update(&Event { ts: e.ts, conn: 21, kind: Kind::Timer }).unwrap();
+            }
+            sim.update(&e).unwrap();
+        }
+        sim.advance(sim.now); // as `finish` will, so that the ledger is final
+        sim
+    }
+
+    /// Checks 4 and 5.
+    #[test]
+    fn random_sessions_record_every_order_and_change_nothing() {
+        let mut seen = BTreeMap::new();
+        for seed in 0..32 {
+            for queue in ["front", "back"] {
+                let name = format!("seed {seed} {queue}");
+                let (off, on) = (troubled(seed, queue, false), troubled(seed, queue, true));
+                let fills = on.paper.fills.clone();
+                let ((plain, none), (report, events)) = (off.finish_with_orders().unwrap(), on.finish_with_orders().unwrap());
+                assert_eq!((format!("{plain:?}"), none), (format!("{report:?}"), vec![]), "{name}");
+                println!("REPORT {name} {report:?}"); // to compare with another build
+                check_record(&events, &fills, &report, &name, &mut seen);
+            }
+        }
+        for reason in ["Filled", "Rejected", "Cancelled", "MarketClosed", "Late", "DataGap", "CrossedBook", "EndOfData",
+                       "ShareLimit", "Cash", "WouldTrade"] {
+            assert!(seen.get(reason).is_some_and(|&n| n > 3), "{reason}: {seen:?}");
+        }
+    }
+
+    /// Check 5 on a real recording, which is not in the repository:
+    ///
+    ///   LAB_RECORDING=dir LAB_CONFIGS=dir cargo test --release --bin hft \
+    ///       record_changes_nothing_on_a_recording -- --ignored --nocapture
+    #[test]
+    #[ignore = "needs a recording"]
+    fn record_changes_nothing_on_a_recording() {
+        use crate::lab::merge::MergedReader;
+        let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
+        let mut paths: Vec<_> = std::fs::read_dir(var("LAB_CONFIGS")).unwrap()
+            .map(|e| e.unwrap().path().to_str().unwrap().to_string()).collect();
+        paths.sort();
+        // Off and on take turns, so both see the very same events.
+        let mut sims: Vec<Sim> = paths.iter().flat_map(|p| [false, true].map(|on| {
+            let mut sim = Sim::new(Config::load(p).unwrap()).unwrap();
+            if on { sim.record_orders(); }
+            sim
+        })).collect();
+        assert!(!sims.is_empty());
+        MergedReader::open_dir(&var("LAB_RECORDING"), false).unwrap().replay(&mut sims).unwrap();
+        let (mut seen, mut sims) = (BTreeMap::new(), sims.into_iter());
+        while let (Some(off), Some(mut on)) = (sims.next(), sims.next()) {
+            on.advance(on.now);
+            let fills = on.paper.fills.clone();
+            let ((plain, none), (report, events)) = (off.finish_with_orders().unwrap(), on.finish_with_orders().unwrap());
+            assert_eq!((format!("{plain:?}"), none), (format!("{report:?}"), vec![]));
+            println!("ROW {}", report.row());
+            check_record(&events, &fills, &report, &report.name, &mut seen);
+        }
+        println!("{seen:?}");
     }
 }
