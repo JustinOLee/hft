@@ -128,7 +128,8 @@ needs them. The lab's settings come from a separate config file.
    effect immediately after the event that prompted it.
 3. Apply each recorded event in merge order. A disconnect invalidates the
    affected prices or books at its recorded position. A snapshot before a
-   disconnect cannot restore the book after it. A crossed book is excluded
+   disconnect cannot restore the book after it. Outdated Polymarket updates are ignored, and a skipped
+   update number resets the book. A crossed book is excluded
    until its next snapshot, and orders in that market are dropped. A market's first
    official result pays out its shares at once.
 4. If `eval_ms` has passed, ask the strategy for `Intent`s. Skip and count the

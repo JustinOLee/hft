@@ -50,7 +50,7 @@ The offline suites use synthetic data. GitHub checks x86-64 on each pull request
 
 | Issue | Consequence | Fix |
 | --- | --- | --- |
-| Resting simulated orders are dropped during data gaps and crossed books | Real orders could still fill at bad prices, so maker results can look too good. Check `dropped_orders` and `crossed_books` | [P-05d](tickets/P-05d-gap-exposure.md) measures discarded exposure |
+| Resting simulated orders are dropped during data gaps, skipped updates and crossed books | Real orders could still fill at bad prices, so maker results can look too good. Check `dropped_orders` and `crossed_books` | [P-05d](tickets/P-05d-gap-exposure.md) measures discarded exposure |
 | The Kalshi fee (0.07) was never verified | After-fee Kalshi results, KL-01 included, depend on it | P-03, open |
 
 ## What has been checked, and how far
