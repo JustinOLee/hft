@@ -61,6 +61,11 @@ impl FileReader {
         Ok(FileReader { tailer: Tailer::open(path, None)? })
     }
 
+    /// Read a finished file, refusing one that is cut off.
+    pub fn open_strict(path: &str) -> Result<FileReader, Error> {
+        Ok(FileReader { tailer: Tailer::open_strict(path)? })
+    }
+
     /// Follow a growing file until its writer has ended.
     pub fn follow(path: &str, writer_ended: WriterEnded) -> Result<FileReader, Error> {
         Ok(FileReader { tailer: Tailer::open(path, Some(writer_ended))? })

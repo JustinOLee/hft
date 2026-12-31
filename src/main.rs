@@ -8,7 +8,7 @@
 //!
 //! Usage:
 //!   cargo run -- live [--test-resync] [--place-cancel] [--test-disconnect] <TICKER>...
-//!   cargo run -- replay [--check-actions] [--place-cancel] <log_path>
+//!   cargo run -- replay [--check-actions | --check-actions-strict] [--place-cancel] <log_path>
 //!   cargo run -- brti-record KXBTC15M-TICKER SECONDS NEW_DIR
 //!   cargo run -- balance            (one signed REST request, for testing)
 //!   cargo run -- lab ...            the paper-trading playground (src/lab/)
@@ -19,6 +19,11 @@
 //! Replay runs only the main thread's half, over a finished file. Because the
 //! state machine depends on nothing but the events, replaying a session must
 //! print exactly what the live run printed, actions included.
+//!
+//! `--check-actions-strict` requires a whole file whose logged actions are
+//! exactly the replayed ones. `--check-actions` also accepts a log that stops
+//! early, and says so. Neither shows that an order reached the exchange or that
+//! the file holds the whole session: core logs have no end marker.
 
 mod action;
 mod book;
@@ -53,7 +58,7 @@ use queue::{EventReader, FileReader};
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
 const USAGE: &str = "usage: hft live [--test-resync] [--place-cancel] [--test-disconnect] <TICKER>...\n       \
-                     hft replay [--check-actions] [--place-cancel] <log_path>\n       hft balance\n       hft brti-record KXBTC15M-TICKER SECONDS NEW_DIR\n       \
+                     hft replay [--check-actions | --check-actions-strict] [--place-cancel] <log_path>\n       hft balance\n       hft brti-record KXBTC15M-TICKER SECONDS NEW_DIR\n       \
                      hft lab record|backtest ... (see src/lab/mod.rs)";
 
 /// Session settings chosen on the command line.
@@ -81,10 +86,7 @@ fn main() -> Result<(), Error> {
             live(opts)
         }
         Some("replay") => {
-            let check = args.iter().any(|a| a == "--check-actions");
-            // Try the strategy on a log recorded without it.
-            let strategy = args.iter().any(|a| a == "--place-cancel").then_some(Strategy::PlaceCancel);
-            let path = args[1..].iter().find(|a| !a.starts_with("--")).ok_or(USAGE)?;
+            let (path, check, strategy) = replay_args(&args[1..])?;
             replay(path, check, strategy)
         }
         Some("balance") => balance(),
@@ -140,38 +142,148 @@ fn run_state_machine(
     Ok(result)
 }
 
+/// How replay compares its actions with the logged ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Check {
+    /// Plain replay: no comparison.
+    Off,
+    /// The log may stop early: its actions must begin the replayed ones.
+    Prefix,
+    /// The file must be whole and hold exactly the replayed actions.
+    Strict,
+}
+
+/// The arguments after `replay`. Rejects bad flags before any file is opened.
+fn replay_args(args: &[String]) -> Result<(&str, Check, Option<Strategy>), Error> {
+    let mut check = Check::Off;
+    let mut strategy = None;
+    let mut path = None;
+    for arg in args {
+        let wanted = match arg.as_str() {
+            "--check-actions" => Check::Prefix,
+            "--check-actions-strict" => Check::Strict,
+            // Try the strategy on a log recorded without it.
+            "--place-cancel" => {
+                strategy = Some(Strategy::PlaceCancel);
+                continue;
+            }
+            flag if flag.starts_with('-') => return Err(format!("unknown replay flag {flag}. {USAGE}").into()),
+            _ => {
+                path.get_or_insert(arg.as_str());
+                continue;
+            }
+        };
+        if check != Check::Off && check != wanted {
+            return Err(format!("choose one of --check-actions and --check-actions-strict. {USAGE}").into());
+        }
+        check = wanted;
+    }
+    Ok((path.ok_or(USAGE)?, check, strategy))
+}
+
+/// A log being checked. It numbers the records, so an input error can say
+/// where it is, and never repeats what the record holds.
+struct CheckedLog {
+    file: FileReader,
+    records: u64,
+    strict: bool,
+}
+
+impl CheckedLog {
+    fn open(path: &str, strict: bool) -> Result<CheckedLog, Error> {
+        let file = if strict { FileReader::open_strict(path) } else { FileReader::open(path) }?;
+        Ok(CheckedLog { file, records: 0, strict })
+    }
+}
+
+impl EventReader for CheckedLog {
+    fn next_event(&mut self) -> Result<Option<event::Event>, Error> {
+        let record = self.records + 1;
+        let next = self.file.next_event().map_err(|e| {
+            // A JSON error can quote the record, which may hold private data.
+            let why = if e.is::<serde_json::Error>() { "malformed record".to_string() } else { e.to_string() };
+            format!("record {record}: {why}")
+        })?;
+        if self.strict && record == 1 && !matches!(&next, Some(ev) if matches!(ev.kind, event::Kind::Start(_))) {
+            return Err("no leading start record".into());
+        }
+        if next.is_some() {
+            self.records = record;
+        }
+        Ok(next)
+    }
+}
+
 /// Replay: read a finished log from start to end. No network, no threads.
 /// Actions are printed, never sent.
 ///
-/// With `check_actions`, also compare the actions this replay produced with
-/// the ones the live run logged. They must be identical (plan step 5).
-fn replay(log_path: &str, check_actions: bool, strategy: Option<Strategy>) -> Result<(), Error> {
-    let r = run_state_machine(&mut FileReader::open(log_path)?, None, strategy)?;
-    if !check_actions {
+/// With a check, also compare the actions this replay produced with the ones
+/// the live run logged (plan step 5). The verdict is one line on stderr that
+/// starts with `PASS:` or `FAIL:`; scripts/check_replay.sh shows that line.
+fn replay(log_path: &str, check: Check, strategy: Option<Strategy>) -> Result<(), Error> {
+    if check == Check::Off {
+        run_state_machine(&mut FileReader::open(log_path)?, None, strategy)?;
         return Ok(());
     }
-    // A live run may stop before the network thread logs the last actions
-    // it was sent, so the logged list can be a prefix of the emitted one.
-    let n = r.logged.len();
-    let same = r.emitted.len() >= n && r.emitted.iter().zip(&r.logged).all(|((_, a), (_, b))| a == b);
-    if same {
-        eprintln!("PASS: replay produced the same {n} action(s) the live run logged");
-        if r.emitted.len() > n {
-            eprintln!("      (plus {} the live run hadn't logged yet when it stopped)", r.emitted.len() - n);
+    let read = || -> Result<RunResult, Error> {
+        let mut log = CheckedLog::open(log_path, check == Check::Strict)?;
+        let mut r = run_state_machine(&mut log, None, strategy)?;
+        // The run stops once the strategy is finished, and the network thread
+        // may log actions after that. Read the rest of the file, but give the
+        // state machine none of it, so that it decides nothing more.
+        while let Some(ev) = log.next_event()? {
+            if let event::Kind::Action(a) = ev.kind {
+                r.logged.push((ev.ts, a));
+            }
         }
-        // How long each action took from "the event that caused it arrived"
-        // to "the network thread has it": our own internal delay.
-        for ((decided, a), (logged, _)) in r.emitted.iter().zip(&r.logged) {
-            let kind = serde_json::to_value(a)?["action"].as_str().unwrap_or("?").to_string();
-            eprintln!("      {kind:<7} reached the network thread {} us after its trigger event", (logged - decided) / 1000);
+        Ok(r)
+    };
+    match read() {
+        Ok(r) => compare_actions(&r, check),
+        Err(e) => {
+            eprintln!("FAIL: cannot check the log: {e}");
+            Err("replay check failed".into())
         }
-        Ok(())
-    } else {
-        eprintln!("FAIL: actions differ");
-        eprintln!("  logged:  {:?}", r.logged);
-        eprintln!("  replay:  {:?}", r.emitted);
-        Err("replay actions don't match the log".into())
     }
+}
+
+/// Print the verdict on `r`. Only indexes, counts and times: no payloads.
+fn compare_actions(r: &RunResult, check: Check) -> Result<(), Error> {
+    let (logged, emitted) = (r.logged.len(), r.emitted.len());
+    let counts = format!("{logged} logged, {emitted} emitted");
+    let fail = |what: String| {
+        eprintln!("FAIL: {what}: {counts}");
+        Err("replay check failed".into())
+    };
+
+    // The first place where both have an action and they differ, or else the
+    // first logged action that replay never produced.
+    let differs = r.logged.iter().zip(&r.emitted).position(|((_, a), (_, b))| a != b);
+    if let Some(i) = differs.or((logged > emitted).then_some(emitted)) {
+        return fail(format!("actions differ at index {i} (from 0)"));
+    }
+    // How long each action took from "the event that caused it arrived" to
+    // "the network thread has it": our own internal delay.
+    let mut delays = Vec::with_capacity(logged);
+    for (i, ((at, action), (decided, _))) in r.logged.iter().zip(&r.emitted).enumerate() {
+        let Some(delay) = at.checked_sub(*decided) else {
+            return fail(format!("action {i} (from 0) was logged {} ns before its trigger event", decided - at));
+        };
+        delays.push((action, delay));
+    }
+    let missing = emitted - logged;
+    if missing == 0 {
+        eprintln!("PASS: exact actions: {counts}");
+    } else if check == Check::Strict {
+        return fail(format!("actions differ at index {logged} (from 0), the log has no more"));
+    } else {
+        eprintln!("PASS: prefix only, not exact: {counts} ({missing} missing from the log)");
+    }
+    for (action, delay) in delays {
+        let kind = serde_json::to_value(action)?["action"].as_str().unwrap_or("?").to_string();
+        eprintln!("      {kind:<7} reached the network thread {} us after its trigger event", delay / 1000);
+    }
+    Ok(())
 }
 
 fn load_credentials() -> Result<Credentials, Error> {

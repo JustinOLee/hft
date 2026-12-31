@@ -33,6 +33,9 @@ pub struct Tailer {
     /// `None`: stop at end of file (used by replay). `Some`: wait for more
     /// until this says the writer has ended.
     writer_ended: Option<WriterEnded>,
+    /// Replay only: fail on an incomplete last line or a cut-off .gz file,
+    /// instead of stopping there.
+    strict: bool,
     /// When we last got new data.
     last_data: Instant,
 }
@@ -48,7 +51,12 @@ impl Tailer {
         } else {
             Box::new(BufReader::new(file))
         };
-        Ok(Tailer { reader, partial: Vec::new(), writer_ended, last_data: Instant::now() })
+        Ok(Tailer { reader, partial: Vec::new(), writer_ended, strict: false, last_data: Instant::now() })
+    }
+
+    /// Read a finished file that must be whole up to its physical end.
+    pub fn open_strict(path: &str) -> Result<Tailer, Error> {
+        Ok(Tailer { strict: true, ..Tailer::open(path, None)? })
     }
 
     /// How many bytes of an incomplete line are held back.
@@ -67,8 +75,14 @@ impl Tailer {
             let n = match self.reader.read_until(b'\n', &mut self.partial) {
                 Ok(n) => n,
                 // A .gz recording that was cut off (crash, Ctrl-C) ends
-                // without its proper trailer. Treat that as the end.
-                Err(e) if e.kind() == ErrorKind::UnexpectedEof && self.writer_ended.is_none() => return Ok(None),
+                // without its proper trailer. Treat that as the end, unless
+                // the file has to be whole.
+                Err(e) if e.kind() == ErrorKind::UnexpectedEof && self.writer_ended.is_none() => {
+                    if self.strict {
+                        return Err("the compressed log is cut off".into());
+                    }
+                    return Ok(None);
+                }
                 Err(e) => return Err(e.into()),
             };
             if self.partial.ends_with(b"\n") {
@@ -83,6 +97,9 @@ impl Tailer {
             }
             // End of file, and any partial line is still incomplete.
             let Some(writer_ended) = &self.writer_ended else {
+                if self.strict && !self.partial.is_empty() {
+                    return Err("the last line is incomplete".into());
+                }
                 text(self.partial.clone())?; // replay refuses broken text
                 return Ok(None);
             };
